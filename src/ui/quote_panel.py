@@ -221,24 +221,19 @@ class QuotePanel(QWidget):
         if not self.current_product_id:
             QMessageBox.warning(self, "提示", "请先选择机型")
             return
-        dlg = BatchDialog(self)
+        def submit(data):
+            self.inventory_service.receive_batch(
+                product_id=self.current_product_id,
+                purchase_price_cents=yuan_to_cents(data["price"], strict=True),
+                quantity=data["quantity"], date=data["date"], remark=data["remark"],
+                supplier_id=data["supplier_id"], supplier_name=data["supplier_name"],
+                selected_supplier_name=data["selected_supplier_name"],
+                sn_list=data["sn_list"], settlement_mode=data["settlement_mode"],
+                account_id=data["account_id"],
+            )
+
+        dlg = BatchDialog(self, db_path=self.inventory_service.db_path, submit=submit)
         if dlg.exec():
-            data = dlg.get_data()
-            try:
-                self.inventory_service.receive_batch(
-                    product_id=self.current_product_id,
-                    purchase_price_cents=yuan_to_cents(data["price"]),
-                    quantity=data["quantity"],
-                    date=data["date"],
-                    remark=data["remark"],
-                    supplier_id=data["supplier_id"],
-                    sn_list=data["sn_list"],
-                    settlement_mode=data["settlement_mode"],
-                    account_id=data["account_id"],
-                )
-            except ServiceError as exc:
-                QMessageBox.warning(self, "入库失败", str(exc))
-                return
             self.refresh()
 
     def on_return_batch(self):

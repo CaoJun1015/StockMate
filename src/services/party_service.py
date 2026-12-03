@@ -8,6 +8,7 @@ from src.models.repositories import (
     get_active_entity,
     insert_customer,
     insert_supplier,
+    find_suppliers_by_exact_name,
     log_operation,
     soft_delete,
     update_customer,
@@ -131,25 +132,54 @@ class SupplierService:
         note: str = "",
         **_ignored,
     ) -> int:
-        name = _clean_name(name, "上游")
         with transaction(self.db_path) as conn:
-            supplier_id = insert_supplier(
-                conn,
-                name=name,
-                wechat=wechat,
-                qq=qq,
-                phone=phone,
-                note=note,
-            )
-            audit(
-                conn,
-                "suppliers",
-                supplier_id,
-                "create",
-                after={"name": name},
-            )
-            log_operation(conn, "新增供应商", "suppliers", supplier_id, f"名称={name}")
+            return self.create_in_connection(conn, name=name, wechat=wechat,
+                                             qq=qq, phone=phone, note=note)
+
+    @staticmethod
+    def create_in_connection(conn, *, name, wechat="", qq="", phone="", note=""):
+        """Create with existing audit semantics; the caller owns the transaction."""
+        name = _clean_name(name, "上游")
+        supplier_id = insert_supplier(
+            conn,
+            name=name,
+            wechat=wechat,
+            qq=qq,
+            phone=phone,
+            note=note,
+        )
+        audit(
+            conn,
+            "suppliers",
+            supplier_id,
+            "create",
+            after={"name": name},
+        )
+        log_operation(conn, "新增供应商", "suppliers", supplier_id, f"名称={name}")
+        return supplier_id
+
+    @staticmethod
+    def resolve_for_receipt(conn, name, supplier_id=None, selected_name=None):
+        if not isinstance(name, str):
+            raise ValidationError("供应商名称必须为文本")
+        name = name.strip()
+        if not name:
+            return None
+        # A preserved selection is checked against its snapshot, not the live label.
+        if supplier_id is not None and selected_name is not None and name == selected_name:
+            supplier = get_active_entity(conn, "suppliers", supplier_id)
+            if not supplier or supplier["name"] != selected_name:
+                raise ValidationError("所选供应商已删除或改名，请重新选择")
             return supplier_id
+        matches = find_suppliers_by_exact_name(conn, name)
+        active = [row for row in matches if row["deleted_at"] is None]
+        if len(active) > 1:
+            raise ValidationError("存在同名供应商，请从列表选择具体供应商（核对 ID）")
+        if active:
+            return active[0]["id"]
+        if matches:
+            raise ValidationError("存在同名已删除供应商，请到供应商管理核实或恢复")
+        return SupplierService.create_in_connection(conn, name=name)
 
     def update(
         self,

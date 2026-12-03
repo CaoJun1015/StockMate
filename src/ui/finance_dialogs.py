@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from PyQt6.QtCore import QDate, QSettings
+import logging
+from collections import Counter
+
+from PyQt6.QtCore import QDate, QSettings, Qt
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -28,7 +31,7 @@ from src.models.finance_queries import (
 )
 from src.models.queries import list_customers, list_suppliers
 from src.services.finance_service import DEFAULT_ACCOUNT_NAMES
-from src.services.party_service import SupplierService
+from src.services.exceptions import ServiceError
 from src.utils.money import cents_to_yuan, format_yuan, yuan_to_cents
 
 
@@ -168,10 +171,17 @@ class PaymentEditDialog(PaymentDialog):
         self.remark_edit.setText(payment.get("remark", "") or "")
 
 
+SUPPLIER_NAME_ROLE = Qt.ItemDataRole.UserRole + 1
+
+
 class BatchDialog(QDialog):
-    def __init__(self, parent=None, *, db_path=None):
+    def __init__(self, parent=None, *, db_path=None, submit=None):
         super().__init__(parent)
         self.db_path = db_path
+        self._submit = submit
+        self._saving = False
+        self._saved = False
+        self._selected_supplier = None
         self.setWindowTitle("新增库存批次")
         self.setMinimumWidth(420)
         layout = QFormLayout(self)
@@ -186,6 +196,19 @@ class BatchDialog(QDialog):
         self.supplier_combo.setEditable(True)
         for supplier in list_suppliers(db_path=db_path):
             self.supplier_combo.addItem(supplier["name"], supplier["id"])
+        self.supplier_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.supplier_combo.setCurrentIndex(-1)
+        self.supplier_combo.lineEdit().setPlaceholderText("输入供应商名称或选择…")
+        self.supplier_hint = QLabel()
+        name_counts = Counter(self.supplier_combo.itemText(i) for i in range(self.supplier_combo.count()))
+        for index in range(self.supplier_combo.count()):
+            name = self.supplier_combo.itemText(index)
+            if name_counts[name] > 1:
+                self.supplier_combo.setItemText(index, f"{name} [ID:{self.supplier_combo.itemData(index)}]")
+            self.supplier_combo.setItemData(index, name, SUPPLIER_NAME_ROLE)
+        self.supplier_combo.currentIndexChanged.connect(self._select_supplier)
+        self.supplier_combo.activated.connect(self._select_supplier)
+        self.supplier_combo.editTextChanged.connect(self._edit_supplier)
         self.settlement_combo = QComboBox()
         self.settlement_combo.addItem("赊购", "credit")
         self.settlement_combo.addItem("立即付款", "paid")
@@ -200,6 +223,7 @@ class BatchDialog(QDialog):
         layout.addRow("数量：", self.quantity_spin)
         layout.addRow("入库日期：", self.date_edit)
         layout.addRow("供应商：", self.supplier_combo)
+        layout.addRow(self.supplier_hint)
         layout.addRow("结算方式：", self.settlement_combo)
         layout.addRow("付款账户：", self.account_combo)
         layout.addRow("备注：", self.remark_edit)
@@ -210,15 +234,38 @@ class BatchDialog(QDialog):
             QDialogButtonBox.StandardButton.Ok
             | QDialogButtonBox.StandardButton.Cancel
         )
+        self.buttons = buttons
         buttons.accepted.connect(self._accept)
         buttons.rejected.connect(self.reject)
         layout.addRow(buttons)
+
+    def _select_supplier(self, index):
+        if index < 0:
+            self._selected_supplier = None
+            return
+        name = self.supplier_combo.itemData(index, SUPPLIER_NAME_ROLE)
+        self._selected_supplier = (self.supplier_combo.itemData(index), name)
+        self.supplier_combo.setEditText(name)
+        self._update_supplier_hint()
+
+    def _edit_supplier(self, text):
+        if self._selected_supplier and text.strip() != self._selected_supplier[1]:
+            self._selected_supplier = None
+        self._update_supplier_hint()
+
+    def _update_supplier_hint(self):
+        name = self.supplier_combo.currentText().strip()
+        known = any(self.supplier_combo.itemData(i, SUPPLIER_NAME_ROLE) == name
+                    for i in range(self.supplier_combo.count()))
+        self.supplier_hint.setText("保存时将新增供应商（以提交校验为准）" if name and not known else "")
 
     def _sync_account(self):
         paid = self.settlement_combo.currentData() == "paid"
         self.account_combo.setEnabled(paid)
 
     def _accept(self):
+        if self._saving or self._saved:
+            return
         if (
             self.settlement_combo.currentData() == "paid"
             and self.account_combo.currentData() is None
@@ -231,21 +278,45 @@ class BatchDialog(QDialog):
         ):
             QMessageBox.warning(self, "提示", "赊购必须选择供应商")
             return
+        self._saving = True
+        self.buttons.setEnabled(False)
+        try:
+            data = self.get_data()
+            if self._submit is not None:
+                self._submit(data)
+        except ServiceError as exc:
+            QMessageBox.warning(self, "入库失败", str(exc))
+            return
+        except Exception:
+            logging.getLogger(__name__).exception("新增库存批次提交失败")
+            QMessageBox.warning(self, "入库失败", "保存发生异常，请核查入库记录后再操作。输入已保留。")
+            return
+        finally:
+            self._saving = False
+            self.buttons.setEnabled(True)
+        self._saved = True
         if self.settlement_combo.currentData() == "paid":
-            _remember_account(self.account_combo)
+            # Preference failures must not turn an already committed receipt into a retry.
+            try:
+                _remember_account(self.account_combo)
+            except Exception:
+                logging.getLogger(__name__).exception("入库成功，但付款账户偏好保存失败")
         self.accept()
 
     def get_data(self):
         supplier_name = self.supplier_combo.currentText().strip()
-        supplier_id = self.supplier_combo.currentData()
-        if not supplier_id and supplier_name:
-            supplier_id = SupplierService(self.db_path).create(name=supplier_name)
+        selection = self._selected_supplier
+        if not supplier_name or (selection and selection[1] != supplier_name):
+            selection = None
+        supplier_id = selection[0] if selection else None
         return {
             "price": self.price_spin.value(),
             "quantity": self.quantity_spin.value(),
             "date": self.date_edit.date().toString("yyyy-MM-dd"),
             "remark": self.remark_edit.text().strip(),
             "supplier_id": supplier_id,
+            "supplier_name": supplier_name,
+            "selected_supplier_name": selection[1] if selection else None,
             "sn_list": self.sn_edit.text().strip(),
             "settlement_mode": self.settlement_combo.currentData(),
             "account_id": self.account_combo.currentData(),

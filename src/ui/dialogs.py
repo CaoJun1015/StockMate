@@ -19,12 +19,11 @@ from src.models.queries import (
     get_customer_default_tax_rate,
     get_operation_logs,
     list_customers,
-    list_suppliers,
     get_batch_detail,
     get_quote_detail,
     get_sn_lifecycle,
 )
-from src.services.party_service import CustomerService, SupplierService
+from src.services.party_service import CustomerService
 from src.models.finance_queries import list_financial_accounts
 from src.ui.display_labels import format_operation_object
 from src.utils.money import cents_to_yuan, format_yuan
@@ -33,6 +32,8 @@ from src.models.queries import find_sn_batch_matches
 
 
 from src.ui.utils import _validate_date
+# Compatibility import: keep a single inventory dialog implementation.
+from src.ui.finance_dialogs import BatchDialog
 
 
 def _parse_tax_rate(combo):
@@ -749,78 +750,6 @@ class ProductEditDialog(QDialog):
 # ============================================================
 # 新增批次库存对话框
 # ============================================================
-class BatchDialog(QDialog):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("新增库存批次")
-        self.setMinimumWidth(350)
-        layout = QFormLayout(self)
-        layout.setContentsMargins(16, 16, 16, 16)
-
-        self.price_spin = QDoubleSpinBox()
-        self.price_spin.setDecimals(0)
-        self.price_spin.setRange(0, 999999999)
-        self.price_spin.setPrefix("¥ ")
-        self.price_spin.setValue(0)
-
-        self.quantity_spin = QSpinBox()
-        self.quantity_spin.setRange(1, 9999)
-        self.quantity_spin.setValue(1)
-
-        self.date_edit = QDateEdit()
-        self.date_edit.setDate(QDate.currentDate())
-        self.date_edit.setCalendarPopup(True)
-
-        self.supplier_combo = QComboBox()
-        self.supplier_combo.setEditable(True)
-        self.supplier_combo.setPlaceholderText("输入上游名称或选择...")
-        self._load_suppliers()
-
-        self.remark_edit = QLineEdit()
-        self.remark_edit.setPlaceholderText("如: 含税/未税")
-
-        self.sn_edit = QLineEdit()
-        self.sn_edit.setPlaceholderText("序列号，多台用逗号分隔（选填）")
-
-        layout.addRow("购入价:", self.price_spin)
-        layout.addRow("数量:", self.quantity_spin)
-        layout.addRow("入库日期:", self.date_edit)
-        layout.addRow("上游:", self.supplier_combo)
-        layout.addRow("备注:", self.remark_edit)
-        layout.addRow("序列号:", self.sn_edit)
-
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(self._validate_and_accept)
-        buttons.rejected.connect(self.reject)
-        layout.addRow(buttons)
-
-    def _load_suppliers(self):
-        suppliers = list_suppliers()
-        for s in suppliers:
-            self.supplier_combo.addItem(s["name"], s["id"])
-
-    def _validate_and_accept(self):
-        date_str = self.date_edit.date().toString("yyyy-MM-dd")
-        valid, msg = _validate_date(date_str)
-        if not valid:
-            QMessageBox.warning(self, "日期错误", msg)
-            return
-        self.accept()
-
-    def get_data(self):
-        supplier_name = self.supplier_combo.currentText().strip()
-        supplier_id = self.supplier_combo.currentData()
-        if not supplier_id and supplier_name:
-            supplier_id = SupplierService().create(name=supplier_name)
-        return {
-            "price": self.price_spin.value(),
-            "quantity": self.quantity_spin.value(),
-            "date": self.date_edit.date().toString("yyyy-MM-dd"),
-            "remark": self.remark_edit.text().strip(),
-            "supplier_id": supplier_id,
-            "sn_list": self.sn_edit.text().strip(),
-        }
-
 
 # ============================================================
 # 客户编辑对话框
