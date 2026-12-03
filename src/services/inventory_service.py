@@ -380,10 +380,10 @@ class InventoryService:
                         f"批次#{batch_id}填写SN后，SN数量必须等于出库数量"
                     )
                 if len(set(item_sns)) != len(item_sns):
-                    raise ValidationError(f"批次#{batch_id}存在重复SN")
+                    raise ValidationError(f"批次#{batch_id}存在重复SN", diagnostic_code="SN_INVALID")
                 duplicates = (set(item_sns) & request_sns) | (set(item_sns) & existing_sns)
                 if duplicates:
-                    raise ValidationError(f"SN已出库或重复：{sorted(duplicates)[0]}")
+                    raise ValidationError(f"SN已出库或重复：{sorted(duplicates)[0]}", diagnostic_code="SN_INVALID")
                 batch_sns = set(normalize_sn_list(batch.get("sn_list", "")))
                 complete_batch_sns = len(batch_sns) == batch["quantity"]
                 unknown = set(item_sns) - batch_sns

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+from src import diagnostics
+from src.ui.diagnostic_dialog import error_dialog
 from collections import Counter
 
 from PyQt6.QtCore import QDate, QSettings, Qt
@@ -250,6 +252,7 @@ class BatchDialog(QDialog):
 
     def _edit_supplier(self, text):
         if self._selected_supplier and text.strip() != self._selected_supplier[1]:
+            diagnostics.emit("supplier.resolved", "rejected", name_matches=False, error_code="SUPPLIER_NAME_ID_MISMATCH")
             self._selected_supplier = None
         self._update_supplier_hint()
 
@@ -265,19 +268,29 @@ class BatchDialog(QDialog):
 
     def _accept(self):
         if self._saving or self._saved:
+            diagnostics.emit("validation.completed", "ignored")
             return
+        if diagnostics.action.get()[0] == "receipt" and diagnostics.outcome.get() in ("failed", "rejected"):
+            diagnostics.emit("action.completed", diagnostics.outcome.get())
+            diagnostics.action.set(("receipt", diagnostics.uuid.uuid4().hex))
+            diagnostics.transaction_state.set(None)
+            diagnostics.outcome.set(None)
+            diagnostics.emit("action.started", "started", page="BatchDialog")
         if (
             self.settlement_combo.currentData() == "paid"
             and self.account_combo.currentData() is None
         ):
+            diagnostics.rejection()
             QMessageBox.warning(self, "提示", "立即付款必须选择资金账户")
             return
         if (
             self.settlement_combo.currentData() == "credit"
             and not self.supplier_combo.currentText().strip()
         ):
+            diagnostics.rejection()
             QMessageBox.warning(self, "提示", "赊购必须选择供应商")
             return
+        diagnostics.emit("validation.completed", "passed")
         self._saving = True
         self.buttons.setEnabled(False)
         try:
@@ -285,15 +298,15 @@ class BatchDialog(QDialog):
             if self._submit is not None:
                 self._submit(data)
         except ServiceError as exc:
-            QMessageBox.warning(self, "入库失败", str(exc))
+            error_dialog(self, "入库失败", str(exc), diagnostics.handled(exc))
             return
-        except Exception:
-            logging.getLogger(__name__).exception("新增库存批次提交失败")
-            QMessageBox.warning(self, "入库失败", "保存发生异常，请核查入库记录后再操作。输入已保留。")
+        except Exception as exc:
+            error_dialog(self, "入库失败", "保存发生异常，请核查入库记录后再操作。输入已保留。", diagnostics.handled(exc))
             return
         finally:
             self._saving = False
             self.buttons.setEnabled(True)
+        diagnostics.outcome.set(None)
         self._saved = True
         if self.settlement_combo.currentData() == "paid":
             # Preference failures must not turn an already committed receipt into a retry.
@@ -669,7 +682,13 @@ class ReturnDialog(QDialog):
         if self.preview_callback is None:
             return True
         try:
-            preview = self.preview_callback(self.get_data())
+            with diagnostics.child_span():
+                try:
+                    preview = self.preview_callback(self.get_data())
+                except Exception as exc:
+                    diagnostics.emit("query.completed", "failed", exc=exc)
+                    raise
+                diagnostics.emit("query.completed", "success")
         except Exception as exc:
             self.preview_label.setText(f"无法预览：{exc}")
             return False

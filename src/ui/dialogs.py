@@ -306,6 +306,8 @@ class SNLifecycleDialog(QDialog):
             f"SN {lifecycle['sn'] or '—'}｜当前可确认状态：{lifecycle['status']}｜证据：{evidence}"
         )
         events = lifecycle["events"]
+        from src.diagnostics import emit
+        emit("query.completed", "success", row_count=len(events))
         self.event_table.setRowCount(len(events))
         for index, event in enumerate(events):
             values = (

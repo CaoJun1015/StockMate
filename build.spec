@@ -13,6 +13,8 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.version import APP_VERSION
+from scripts.build_identity import write_identity, windows_version_info
+identity = write_identity(PROJECT_ROOT, Path(workpath))
 
 # Resolve DLLs only from this Python/Qt installation and Windows. External
 # toolchains (for example Poppler) can supply incompatible names such as
@@ -33,7 +35,7 @@ a = Analysis(
     ['run.py'],
     pathex=[str(PROJECT_ROOT)],
     binaries=[],
-    datas=[],
+    datas=[(identity, '.')],
     hiddenimports=[
         'PyQt6',
         'PyQt6.QtCore',
@@ -104,7 +106,8 @@ exe = EXE(
     a.zipfiles,
     a.datas,
     [],
-    name=f'StockMate v{APP_VERSION}',
+    name='StockMate',
+    version=windows_version_info(APP_VERSION),
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

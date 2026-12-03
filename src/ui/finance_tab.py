@@ -27,6 +27,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from src import diagnostics
+from src.ui.diagnostic_dialog import tracked, refreshed, error_dialog
 from src.models.finance_queries import (
     get_finance_dashboard,
     get_finance_setup_state,
@@ -78,6 +80,7 @@ class FinanceTab(QWidget):
 
     def __init__(self, parent=None, *, db_path=None):
         super().__init__(parent)
+        self.refresh_related = None
         self.db_path = db_path
         self.finance_service = FinanceService(db_path)
         self.payment_service = PaymentService(db_path)
@@ -306,6 +309,7 @@ class FinanceTab(QWidget):
         layout.addWidget(QLabel("双击记录查看平衡分录、业务来源及关联对象。"))
         self.section_tabs.addTab(page, "流水审计")
 
+    @refreshed
     def refresh(self):
         state = get_finance_setup_state(self.db_path)
         self.setup_banner.setVisible(not state["enabled"])
@@ -666,6 +670,7 @@ class FinanceTab(QWidget):
             return
         self._changed("分类状态已更新")
 
+    @tracked("receipt_payment", query=False)
     def _receive(self, customer_id, pending):
         dialog = PaymentDialog(
             self,
@@ -686,10 +691,11 @@ class FinanceTab(QWidget):
                 account_id=data["account_id"],
             )
         except ServiceError as exc:
-            QMessageBox.warning(self, "收款失败", str(exc))
+            error_dialog(self, "收款失败", str(exc), diagnostics.handled(exc))
             return
         self._changed("客户收款已记录")
 
+    @tracked("supplier_payment", query=False)
     def _pay(self, supplier_id, pending):
         dialog = PaymentDialog(
             self,
@@ -711,7 +717,7 @@ class FinanceTab(QWidget):
                 account_id=data["account_id"],
             )
         except ServiceError as exc:
-            QMessageBox.warning(self, "付款失败", str(exc))
+            error_dialog(self, "付款失败", str(exc), diagnostics.handled(exc))
             return
         self._changed("供应商付款已记录")
 
@@ -897,4 +903,6 @@ class FinanceTab(QWidget):
     def _changed(self, message):
         QMessageBox.information(self, "成功", message)
         self.refresh()
+        if self.refresh_related:
+            self.refresh_related()
         self.data_changed.emit()

@@ -1,0 +1,86 @@
+"""Explicit first-run selection before business initialization."""
+import os
+import sys
+from pathlib import Path
+from uuid import uuid4
+
+from PyQt6.QtWidgets import QFileDialog, QInputDialog, QMessageBox
+
+from src import diagnostics
+from src.models.connection import connect, copy_database, get_app_path, get_database_path, database_version_and_integrity, file_sha256
+from src.models.migrations import NewerDatabaseError, check_supported_schema
+from src.models.schema import SCHEMA_VERSION
+from src.services.database_service import apply_database_restore, prepare_database_restore
+
+
+def candidates(target):
+    paths = [("标准目录", target), ("程序旁 data", get_app_path() / "data/diaohuo.db")]
+    if os.environ.get("DIAOHUO_DATA_DIR"):
+        paths.append(("历史环境变量", Path(os.environ["DIAOHUO_DATA_DIR"]) / "diaohuo.db"))
+    found = {}
+    for label, path in paths:
+        path = path.resolve()
+        if path.is_file() and path not in found:
+            try:
+                conn = connect(path, read_only=True)
+                try:
+                    version = conn.execute("PRAGMA user_version").fetchone()[0]
+                finally:
+                    conn.close()
+            except Exception:
+                version = "无法读取"
+            found[path] = f"{label} · schema {version} · {path}"
+    return found
+
+
+def select_source():
+    target = get_database_path()
+    marker = target.with_name("source-confirmed-v1")
+    frozen = getattr(sys, "frozen", False)
+    if frozen and not (marker.is_file() and target.is_file()):
+        found = candidates(target)
+        options = list(found.values()) + ["手动定位旧库…"]
+        if not target.exists():
+            options.append("首次使用，创建空库")
+        choice, ok = QInputDialog.getItem(None, "选择权威业务库",
+            "请选择实际使用的业务库。旧版用户请先关闭旧程序；若列表缺少旧库，请手动定位。", options, -1, False)
+        if not ok or choice not in options:
+            return False
+        source = next((p for p, label in found.items() if label == choice), None)
+        if choice == "手动定位旧库…":
+            filename, _ = QFileDialog.getOpenFileName(None, "定位旧业务库", "", "SQLite (*.db);;所有文件 (*)")
+            if not filename:
+                return False
+            source = Path(filename).resolve()
+        if source and source != target:
+            check_supported_schema(source)
+            check_supported_schema(target)
+            backup = target.parent / "backup" / f"legacy_{uuid4().hex}.db"
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            copy_database(source, backup)
+            if database_version_and_integrity(backup)[1] != "ok":
+                raise ValueError("旧库快照完整性检查失败")
+            with prepare_database_restore(backup, target) as prepared:
+                text = f"旧库：{source}\n验证备份：{backup}\nSHA-256：{file_sha256(backup)}\n整库切换到：{target}\n已有目标库会先备份。继续？"
+                if QMessageBox.question(None, "确认整库切换", text, defaultButton=QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                    return False
+                apply_database_restore(prepared, target)
+    source = "local_appdata" if frozen else ("env_override" if os.environ.get("DIAOHUO_DATA_DIR") else "source")
+    try:
+        actual = check_supported_schema(target)
+    except NewerDatabaseError as exc:
+        diagnostics.describe_database(target, source, exc.actual, SCHEMA_VERSION)
+        raise
+    except Exception:
+        diagnostics.describe_database(target, source, None, SCHEMA_VERSION)
+        raise
+    if target.is_file() and frozen:
+        conn = connect(target, read_only=True)
+        try:
+            names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if not {"products", "batches", "quotes"}.issubset(names):
+                raise ValueError("所选标准库缺少业务表，请核实数据来源。")
+        finally:
+            conn.close()
+    diagnostics.describe_database(target, source, actual, SCHEMA_VERSION)
+    return True

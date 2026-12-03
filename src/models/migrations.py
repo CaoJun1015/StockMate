@@ -7,6 +7,7 @@ import sqlite3
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
+from src.diagnostics import phase
 from src.models.connection import BackupInfo, connect, create_backup
 from src.models.schema import CURRENT_SCHEMA_SQL, SCHEMA_VERSION
 
@@ -15,6 +16,25 @@ class DatabaseMigrationError(RuntimeError):
     def __init__(self, message: str, backup: BackupInfo | None = None):
         super().__init__(message)
         self.backup = backup
+        self.rollback_status = None
+
+
+class NewerDatabaseError(DatabaseMigrationError):
+    def __init__(self, path, actual):
+        self.actual = actual
+        super().__init__(f"数据库 {Path(path).resolve()} 的 schema 为 {actual}，程序支持 {SCHEMA_VERSION}。请安装支持此数据库版本的新版。")
+
+
+def check_supported_schema(path):
+    if Path(path).exists():
+        conn = connect(path, read_only=True)
+        try:
+            actual = conn.execute("PRAGMA user_version").fetchone()[0]
+            if actual > SCHEMA_VERSION:
+                raise NewerDatabaseError(path, actual)
+            return actual
+        finally:
+            conn.close()
 
 
 def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
@@ -726,9 +746,11 @@ def _migrate_legacy_to_v2(conn: sqlite3.Connection) -> None:
         conn.execute(statement)
 
 
+@phase("migration")
 def migrate_database(db_path: str | Path) -> BackupInfo | None:
     path = Path(db_path)
     backup: BackupInfo | None = None
+    check_supported_schema(path)
     conn = connect(path)
     try:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
@@ -834,16 +856,21 @@ def migrate_database(db_path: str | Path) -> BackupInfo | None:
 
         _verify_database(conn, backup)
         return backup
-    except DatabaseMigrationError as exc:
-        if conn.in_transaction:
-            conn.rollback()
-        if exc.backup is None:
-            exc.backup = backup
-        raise
     except Exception as exc:
+        error = exc if isinstance(exc, DatabaseMigrationError) else DatabaseMigrationError(f"数据库迁移失败: {exc}", backup)
+        if error.backup is None:
+            error.backup = backup
+        error.rollback_status = "当时没有活动事务，未执行回滚"
         if conn.in_transaction:
-            conn.rollback()
-        raise DatabaseMigrationError(f"数据库迁移失败: {exc}", backup) from exc
+            try:
+                conn.rollback()
+                error.rollback_status = "活动迁移事务已回滚"
+            except sqlite3.Error as rollback:
+                error.rollback_status = "回滚失败，请核对安全备份"
+                raise error from rollback
+        if error is exc:
+            raise
+        raise error from exc
     finally:
         conn.close()
 

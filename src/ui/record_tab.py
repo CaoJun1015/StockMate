@@ -14,6 +14,8 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt, QDate, QTimer
 from PyQt6.QtGui import QColor, QClipboard
 
+from src import diagnostics
+from src.ui.diagnostic_dialog import tracked, refreshed, error_dialog
 from src.models.queries import (
     get_batch_detail,
     get_quote_detail,
@@ -199,6 +201,7 @@ class RecordTab(QWidget):
             self._page = page
             self.refresh_records(quotes_override=self._all_quotes)
 
+    @refreshed
     def refresh_records(self, *, skip_if_unchanged=False, quotes_override=None):
         keyword = self.record_search.text().strip()
         date_from = self.date_from.date().toString("yyyy-MM-dd")
@@ -206,6 +209,7 @@ class RecordTab(QWidget):
         status_filter = self.status_filter.currentText()
         filter_key = (keyword, date_from, date_to, status_filter)
         if skip_if_unchanged and filter_key == self._last_filter_key:
+            diagnostics.refresh_details.set({"error_code": "UNCHANGED_FILTER"})
             return
         if quotes_override is None:
             quotes = search_quotes(keyword, date_from, date_to)
@@ -219,6 +223,7 @@ class RecordTab(QWidget):
         pages = max(1, ceil(len(quotes) / self._page_size))
         self._page = min(self._page, pages - 1)
         visible_quotes = quotes[self._page * self._page_size:(self._page + 1) * self._page_size]
+        diagnostics.refresh_details.set({"row_count": len(visible_quotes)})
         self.page_label.setText(f"第 {self._page + 1}/{pages} 页（共 {len(quotes)} 条）")
         self.previous_page_btn.setEnabled(self._page > 0)
         self.next_page_btn.setEnabled(self._page + 1 < pages)
@@ -383,8 +388,18 @@ class RecordTab(QWidget):
                 )
         else:
             self.selection_label.setText("当前订单：未选择")
+        for control, allowed in (("shipment", ("待确认", "已报价")), ("receipt_payment", ("已出库",)),
+                                 ("sale_return", ("已出库", "已收款")), ("shipment_detail", ("已出库", "已收款", "已全退")),
+                                 ("sn_lookup", ("已出库", "已收款", "已全退"))):
+            state = (bool(quote_id), status in allowed)
+            states = self.__dict__.setdefault("_diagnostic_states", {})
+            if states.get(control) != state:
+                states[control] = state
+                enabled = control == "shipment" or state[1]
+                diagnostics.emit("state.changed", "enabled" if enabled else "disabled", control=control,
+                                 enabled=enabled, error_code=None if state[1] else ("INVALID_ORDER_STATE" if quote_id else "NO_SELECTION"))
         self.confirm_record_btn.setEnabled(status == "待确认")
-        self.ship_record_btn.setEnabled(status == "已报价")
+        self.ship_record_btn.setEnabled(True)  # 入口解释未选择及当前状态限制。
         self.receive_btn.setEnabled(status == "已出库")
         self.return_btn.setEnabled(status in ("已出库", "已收款"))
         self.shipment_detail_btn.setEnabled(status in ("已出库", "已收款", "已全退"))
@@ -478,17 +493,21 @@ class RecordTab(QWidget):
                 return
             self.refresh_records()
 
+    @tracked("shipment", query=False)
     def on_ship_quote(self):
         row = self.record_table.currentRow()
         if row < 0:
+            diagnostics.rejection("NO_SELECTION")
             QMessageBox.warning(self, "提示", "请先选择一条报价记录")
             return
         quote_id = int(self.record_table.item(row, 0).text())
         quote = get_quote_detail(quote_id)
         if not quote:
+            diagnostics.rejection("NO_SELECTION")
             return
         status = quote.get("status", "")
         if status not in ("待确认", "已报价"):
+            diagnostics.rejection("INVALID_ORDER_STATE")
             QMessageBox.warning(self, "提示", f"当前状态为「{status}」，只有「待确认」或「已报价」状态的订单可以出库")
             return
 
@@ -497,9 +516,11 @@ class RecordTab(QWidget):
 
         batches = list_batches(product_id) if product_id else []
         if not batches:
+            diagnostics.rejection()
             QMessageBox.warning(self, "提示", "没有可用批次，无法出库")
             return
 
+        diagnostics.emit("validation.completed", "passed", entity_id=quote_id)
         dlg = ShipmentDialog(self, quote, batches)
         if dlg.exec():
             data = dlg.get_data()
@@ -511,7 +532,7 @@ class RecordTab(QWidget):
                     remark=data.get("remark", ""),
                 )
             except ServiceError as exc:
-                QMessageBox.warning(self, "出库失败", str(exc))
+                error_dialog(self, "出库失败", str(exc), diagnostics.handled(exc))
                 return
             warnings = result.get("sn_compatibility_warnings", []) if result else []
             message = "出库成功"
@@ -519,19 +540,23 @@ class RecordTab(QWidget):
                 message += "\n\n以下SN因历史入库SN不完整已兼容放行，并写入审计：\n"
                 message += "、".join(warnings[:10])
             QMessageBox.information(self, "成功", message)
-            self.refresh_records()
+            self.main.refresh_after_write()
 
+    @tracked("receipt_payment", query=False)
     def on_receive_payment(self):
         row = self.record_table.currentRow()
         if row < 0:
+            diagnostics.rejection("NO_SELECTION")
             QMessageBox.warning(self, "提示", "请先选择一条报价记录")
             return
         quote_id = int(self.record_table.item(row, 0).text())
         quote = get_quote_detail(quote_id)
         if not quote:
+            diagnostics.rejection("NO_SELECTION")
             return
         status = quote.get("status", "")
         if status in ("已取消",):
+            diagnostics.rejection("INVALID_ORDER_STATE")
             QMessageBox.warning(self, "提示", f"当前状态为「{status}」，无法收款")
             return
 
@@ -539,10 +564,12 @@ class RecordTab(QWidget):
         if dlg.exec():
             data = dlg.get_data()
             if data["amount"] <= 0:
+                diagnostics.rejection()
                 QMessageBox.warning(self, "提示", "请输入收款金额")
                 return
             customer_id = quote.get("customer_id")
             if not customer_id:
+                diagnostics.rejection()
                 QMessageBox.warning(self, "收款失败", "报价未关联客户，无法记录客户收款")
                 return
             try:
@@ -555,19 +582,22 @@ class RecordTab(QWidget):
                     account_id=data["account_id"],
                 )
             except ServiceError as exc:
-                QMessageBox.warning(self, "收款失败", str(exc))
+                error_dialog(self, "收款失败", str(exc), diagnostics.handled(exc))
                 return
             QMessageBox.information(self, "成功", f"收款 ¥{data['amount']:.0f} 已记录！")
-            self.refresh_records()
+            self.main.refresh_after_write()
 
+    @tracked("sale_return", query=False)
     def on_return_sale(self):
         row = self.record_table.currentRow()
         if row < 0:
+            diagnostics.rejection("NO_SELECTION")
             QMessageBox.warning(self, "提示", "请先选择一条已出库记录")
             return
         quote_id = int(self.record_table.item(row, 0).text())
         quote = get_quote_detail(quote_id)
         if not quote or quote.get("status") not in ("已出库", "已收款"):
+            diagnostics.rejection("INVALID_ORDER_STATE")
             QMessageBox.warning(self, "提示", "只有已出库或已收款订单可以退货")
             return
         allocations = list_shipment_allocations(quote_id)
@@ -575,6 +605,7 @@ class RecordTab(QWidget):
             item["quantity"] - item.get("returned_quantity", 0) for item in allocations
         )
         if net_returnable <= 0:
+            diagnostics.rejection("INVALID_ORDER_STATE")
             QMessageBox.warning(self, "提示", "该订单已全部退货，不能继续创建退货")
             return
         def preview_return(data):
@@ -610,18 +641,21 @@ class RecordTab(QWidget):
                 restock_allocations=data.get("restock_allocations"),
             )
         except ServiceError as exc:
-            QMessageBox.warning(self, "销售退货失败", str(exc))
+            error_dialog(self, "销售退货失败", str(exc), diagnostics.handled(exc))
             return
         QMessageBox.information(self, "成功", "销售退货已记录")
-        self.refresh_records()
+        self.main.refresh_after_write()
 
+    @tracked("shipment_detail", query=True)
     def on_shipment_detail(self):
         row = self.record_table.currentRow()
         if row < 0:
+            diagnostics.rejection("NO_SELECTION")
             QMessageBox.warning(self, "提示", "请先选择报价记录")
             return
         quote_id = int(self.record_table.item(row, 0).text())
         allocations = list_shipment_allocations(quote_id)
+        diagnostics.emit("query.completed", "success", row_count=len(allocations), entity_id=quote_id)
         if not allocations:
             QMessageBox.information(self, "出库明细", "该报价尚无出库批次分配")
             return
@@ -646,6 +680,7 @@ class RecordTab(QWidget):
         layout.addWidget(close)
         dialog.exec()
 
+    @tracked("sn_lookup", query=True)
     def on_sn_lifecycle(self):
         SNLifecycleDialog(self).exec()
 

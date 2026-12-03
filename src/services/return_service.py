@@ -196,15 +196,15 @@ class ReturnService:
                 if len(available_sns) == item_quantity:
                     item_sns = available_sns
                 else:
-                    raise ValidationError("原出库含多个可退SN时，回库必须明确选择本次退回的SN")
+                    raise ValidationError("原出库含多个可退SN时，回库必须明确选择本次退回的SN", diagnostic_code="SN_INVALID")
             if item_sns and len(item_sns) != item_quantity:
-                raise ValidationError("退货SN数量必须等于对应批次退货数量")
+                raise ValidationError("退货SN数量必须等于对应批次退货数量", diagnostic_code="SN_INVALID")
             if len(set(item_sns)) != len(item_sns) or request_sns.intersection(item_sns):
-                raise ValidationError("退货包含重复SN")
+                raise ValidationError("退货包含重复SN", diagnostic_code="SN_INVALID")
             if already_returned_sns.intersection(item_sns):
-                raise ValidationError("SN已在该出库分配中退货")
+                raise ValidationError("SN已在该出库分配中退货", diagnostic_code="SN_INVALID")
             if item_sns and original_sns and not set(item_sns).issubset(original_sns):
-                raise ValidationError("退货SN不属于所选原出库批次")
+                raise ValidationError("退货SN不属于所选原出库批次", diagnostic_code="SN_INVALID")
             request_sns.update(item_sns)
             selected.append({**original, "return_quantity": item_quantity,
                              "return_sn_list": ",".join(item_sns)})

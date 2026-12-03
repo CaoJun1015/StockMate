@@ -7,7 +7,7 @@
 ![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)
 ![Python](https://img.shields.io/badge/python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)
 ![Platform](https://img.shields.io/badge/platform-Windows-0078D6?style=flat-square&logo=windows&logoColor=white)
-![Version](https://img.shields.io/badge/version-v1.17-brightgreen?style=flat-square)
+![Version](https://img.shields.io/badge/version-v1.18.0-brightgreen?style=flat-square)
 ![GitHub](https://img.shields.io/badge/GitHub-CaoJun1015-181717?style=flat-square&logo=github&logoColor=white)
 
 从上游价格表解析、报价、出库、收款到对账，一站式管理你的调货生意。
@@ -17,6 +17,8 @@
 </div>
 
 ---
+
+当前本地候选为 1.18.0，schema 7。首次启动请确认权威业务库；软件问题可从帮助菜单导出本地诊断包。[构建、验收与回退记录](docs/打包与诊断日志实施记录.md)
 
 ## 功能
 

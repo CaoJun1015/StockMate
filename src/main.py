@@ -27,6 +27,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 from src.services.database_service import (
     initialize_database, prepare_database_restore, apply_database_restore,
 )
+from src import diagnostics
+from src.instance_lock import acquire, InstanceBusy
+from src.models.migrations import NewerDatabaseError
+from src.ui.startup_source import select_source
+from src.ui.diagnostic_dialog import error_dialog, export_dialog, viewer
 from src.ui.style import APP_STYLE
 from src.ui.display_labels import OBJECT_LABELS
 from src.ui.dialogs import (
@@ -203,7 +208,7 @@ class MainWindow(QMainWindow):
 
         # === Tab 5: 账款管理 ===
         self.finance_tab = FinanceTab(self)
-        self.finance_tab.data_changed.connect(self.refresh_records)
+        self.finance_tab.refresh_related = self.refresh_records
         self.tabs.addTab(self.finance_tab, "💰 财务记账")
         # One-release UI compatibility for external scripts/tests.
         for name in (
@@ -226,6 +231,7 @@ class MainWindow(QMainWindow):
         self.supplier_tab.refresh_supplier_list()
         self.refresh_records()
         self.finance_tab.refresh()
+        self.tabs.currentChanged.connect(self._refresh_selected_tab)
 
         # 启用所有表格的列头排序
         for table in self.findChildren(QTableWidget):
@@ -261,18 +267,14 @@ class MainWindow(QMainWindow):
 
     def _build_about_menu(self):
         help_menu = self.menuBar().addMenu("帮助")
+        help_menu.addAction("诊断日志…", lambda: viewer(self))
+        help_menu.addAction("软件问题反馈 / 导出诊断包…", lambda: export_dialog(self))
         about_action = QAction("关于 StockMate", self)
         about_action.triggered.connect(self.on_about)
         help_menu.addAction(about_action)
 
     def on_about(self):
-        metadata = {}
-        metadata_path = get_app_path() / "version.json"
-        try:
-            if metadata_path.exists():
-                metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            metadata = {}
+        metadata = diagnostics.build_info()
         if not getattr(sys, "frozen", False):
             build_status = "开发版"
         elif metadata.get("candidate_status") == "local-validation-only":
@@ -441,7 +443,7 @@ class MainWindow(QMainWindow):
                 result = apply_database_restore(prepared)
         except DatabaseRestoreError as exc:
             safety = str(exc.safety_backup.path) if exc.safety_backup else "未生成（替换前预检失败时无需备份）"
-            QMessageBox.critical(self, "恢复失败", f"{exc}\n\n安全备份：{safety}")
+            error_dialog(self, "恢复失败", f"{exc}\n\n安全备份：{safety}", diagnostics.handled(exc))
             return
         finally:
             central.setEnabled(True)
@@ -478,6 +480,28 @@ class MainWindow(QMainWindow):
     # -------------------------------------------------------
     # 报价记录（委托到 RecordTab）
     # -------------------------------------------------------
+    def _refresh_selected_tab(self, index):
+        targets = (self.quote_panel.refresh, self.customer_tab.refresh_customer_list,
+                   self.supplier_tab.refresh_supplier_list, self.record_tab.refresh_records, self.finance_tab.refresh)
+        if 0 <= index < len(targets):
+            token = diagnostics.refresh_reason.set("tab")
+            try:
+                targets[index]()
+            finally:
+                diagnostics.refresh_reason.reset(token)
+
+    def refresh_after_write(self):
+        failures = []
+        for refresh in (self.record_tab.refresh_records, self.quote_panel.refresh,
+                        self.product_tab.refresh_product_list, self.finance_tab.refresh):
+            diagnostics.emit("refresh.requested", "started", page=type(refresh.__self__).__name__)
+            try:
+                refresh()
+            except Exception as exc:
+                failures.append(exc)
+        if failures:
+            raise failures[0]
+
     def refresh_records(self):
         self.record_tab.refresh_records()
 
@@ -669,20 +693,42 @@ class MainWindow(QMainWindow):
 
 def main():
     app = QApplication(sys.argv)
+    if diagnostics.session is None:
+        diagnostics.start()
     sys.excepthook = _global_excepthook
     app.setStyle("Fusion")
     app.setStyleSheet(APP_STYLE)
+    import atexit
     try:
+        if sys.platform == "win32":
+            atexit.register(acquire())
+    except (OSError, InstanceBusy) as exc:
+        identity = diagnostics.handled(exc, "INSTANCE_BUSY" if isinstance(exc, InstanceBusy) else "LOCK_FAILED")
+        error_dialog(None, "无法启动第二个实例", str(exc), identity)
+        return 1
+    try:
+        if not select_source():
+            return 0
         window = MainWindow()
-    except DatabaseMigrationError as exc:
-        backup_path = exc.backup.path if exc.backup else "未生成"
-        QMessageBox.critical(
-            None,
-            "数据库升级失败",
-            f"{exc}\n\n程序已停止启动，数据未被部分升级。\n迁移前备份: {backup_path}",
-        )
-        return
+        if getattr(sys, "frozen", False):
+            get_database_path().with_name("source-confirmed-v1").touch()
+    except Exception as exc:
+        newer = isinstance(exc, NewerDatabaseError)
+        code = "DB_VERSION_NEWER" if newer else ("DB_MIGRATION_FAILED" if isinstance(exc, DatabaseMigrationError) else "UNEXPECTED_EXCEPTION")
+        identity = diagnostics.handled(exc, code)
+        backup = getattr(exc, "backup", None) or getattr(exc, "safety_backup", None)
+        message = str(exc) + (f"\n备份：{backup.path}" if backup else "")
+        if getattr(exc, "rollback_status", None):
+            message += f"\n回滚结果：{exc.rollback_status}"
+        error_dialog(None, "需要新版 StockMate" if newer else "启动失败", message, identity)
+        return 1
     window.show()
+    if diagnostics.session is None or diagnostics.session.restricted:
+        window.statusBar().showMessage("诊断记录受限，可在帮助菜单查看。", 15000)
+    if diagnostics.session and diagnostics.session.previous_incomplete:
+        if QMessageBox.question(window, "上次记录不完整", "发现未正常结束的诊断会话。是否导出诊断包？",
+                                defaultButton=QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
+            export_dialog(window)
     sys.exit(app.exec())
 
 

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from src.diagnostics import phase
 from src.models.connection import (
     create_backup, get_database_path, transaction, copy_database, connect,
     database_version_and_integrity, file_sha256, DatabaseRestoreError, RestoreInfo,
@@ -28,11 +29,9 @@ def initialize_database(db_path=None) -> tuple[bool, str]:
     path = Path(db_path or get_database_path())
     migration_backup = migrate_database(path)
     report = reconcile_database(path)
-    reconciliation_note = (
-        "自动对账通过"
-        if report.is_clean
-        else f"自动对账发现 {len(report.issues)} 个问题，请在“数据安全”菜单查看"
-    )
+    if not report.is_clean:
+        raise DatabaseRestoreError("启动对账失败，请核实业务库后重试。\n" + report.format_text())
+    reconciliation_note = "自动对账通过"
     try:
         regular_backup = create_backup(path)
         backup_note = (
@@ -123,6 +122,7 @@ def prepare_database_restore(backup_path, db_path=None, *, backup_format="sqlite
         yield prepared
 
 
+@phase("restore")
 def apply_database_restore(prepared: PreparedRestore, db_path=None) -> RestoreInfo:
     """Caller suspends UI writes; only a validated staging copy can be applied."""
     target = Path(db_path or get_database_path()).expanduser().resolve()
@@ -142,6 +142,8 @@ def apply_database_restore(prepared: PreparedRestore, db_path=None) -> RestoreIn
     except Exception as exc:
         if safety:
             try:
+                if file_sha256(safety.path) != safety.sha256:
+                    raise ValueError("安全备份摘要发生变化")
                 copy_database(safety.path, target)
                 if database_version_and_integrity(target)[1] != "ok":
                     raise ValueError("安全备份回滚完整性检查失败")
