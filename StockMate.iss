@@ -24,6 +24,7 @@ Source: "{#AppBinary}"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{commonprograms}\StockMate"; Filename: "{app}\StockMate.exe"
+Name: "{commonprograms}\StockMate - 从旧库备份创建试用库"; Filename: "{app}\StockMate.exe"; Parameters: "--create-trial"
 
 [Code]
 function CreateFile(lpFileName: String; dwDesiredAccess, dwShareMode, lpSecurityAttributes,

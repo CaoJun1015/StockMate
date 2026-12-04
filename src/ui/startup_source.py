@@ -10,7 +10,9 @@ from src import diagnostics
 from src.models.connection import connect, copy_database, get_app_path, get_database_path, database_version_and_integrity, file_sha256
 from src.models.migrations import NewerDatabaseError, check_supported_schema
 from src.models.schema import SCHEMA_VERSION
-from src.services.database_service import apply_database_restore, prepare_database_restore
+from src.services.database_service import (
+    apply_database_restore, create_trial_database, prepare_database_restore, require_unused_trial_target,
+)
 
 
 def candidates(target):
@@ -31,6 +33,26 @@ def candidates(target):
                 version = "无法读取"
             found[path] = f"{label} · schema {version} · {path}"
     return found
+
+
+def select_trial_backup():
+    target = get_database_path()
+    require_unused_trial_target(target)
+    filename, _ = QFileDialog.getOpenFileName(None, "选择旧版生成的 schema 4 SQLite 备份", "", "SQLite (*.db);;所有文件 (*)")
+    if not filename:
+        return False
+    with prepare_database_restore(filename, target, expected_schema=4) as prepared:
+        message = (
+            f"备份：{prepared.source}\n试用库：{target}\n\n"
+            f"副本已升级到 schema {SCHEMA_VERSION}。{prepared.report.format_text()}\n\n"
+            "请确认当前是专用试用账户。继续后，试用操作将保存在上述试用库中。"
+        )
+        if QMessageBox.question(None, "创建独立试用库", message, defaultButton=QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+            return False
+        create_trial_database(prepared, target)
+    diagnostics.describe_database(target, "local_appdata" if getattr(sys, "frozen", False) else "source",
+                                  SCHEMA_VERSION, SCHEMA_VERSION)
+    return True
 
 
 def select_source():

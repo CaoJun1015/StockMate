@@ -399,11 +399,13 @@ def _migrate_v4_to_v5(conn: sqlite3.Connection) -> None:
 
     # v4 supports one snapshot per quote and historically one batch per quote.
     for snapshot in conn.execute(
-        """SELECT ss.*,q.batch_id,q.sn_list,b.product_id,b.purchase_price_cents
+        """SELECT ss.*,q.batch_id,q.sn_list,b.product_id
            FROM shipment_snapshots ss
            JOIN quotes q ON q.id=ss.quote_id
            JOIN batches b ON b.id=q.batch_id ORDER BY ss.id"""
     ).fetchall():
+        if snapshot["unit_cost_cents"] is None or snapshot["unit_cost_cents"] * snapshot["quantity"] != snapshot["cost_cents"]:
+            raise DatabaseMigrationError(f"出库快照 #{snapshot['id']} 的历史单位成本与总成本不一致")
         allocation = conn.execute(
             "SELECT id FROM shipment_allocations WHERE shipment_snapshot_id=? AND batch_id=?",
             (snapshot["id"], snapshot["batch_id"]),
@@ -415,7 +417,7 @@ def _migrate_v4_to_v5(conn: sqlite3.Connection) -> None:
                 ) VALUES (?,?,?,?,?,?)""",
                 (
                     snapshot["id"], snapshot["batch_id"], snapshot["quantity"],
-                    snapshot["purchase_price_cents"], snapshot["cost_cents"],
+                    snapshot["unit_cost_cents"], snapshot["cost_cents"],
                     snapshot["sn_list"] or "",
                 ),
             ).lastrowid
@@ -430,14 +432,14 @@ def _migrate_v4_to_v5(conn: sqlite3.Connection) -> None:
             (
                 snapshot["shipped_date"], "sales_shipment", snapshot["product_id"],
                 snapshot["batch_id"], -snapshot["quantity"],
-                snapshot["purchase_price_cents"], snapshot["cost_cents"], "quote",
+                snapshot["unit_cost_cents"], snapshot["cost_cents"], "quote",
                 str(snapshot["quote_id"]), allocation_id, snapshot["ledger_entry_id"],
                 snapshot["sn_list"] or "", f"shipment-allocation:{allocation_id}",
             ),
         )
 
     for record in conn.execute(
-        """SELECT sr.*,q.batch_id,b.product_id,b.purchase_price_cents,sa.id allocation_id
+        """SELECT sr.*,q.batch_id,b.product_id,ss.unit_cost_cents,sa.id allocation_id
            FROM sales_returns sr JOIN quotes q ON q.id=sr.quote_id
            JOIN batches b ON b.id=q.batch_id
            LEFT JOIN shipment_snapshots ss ON ss.quote_id=q.id
@@ -445,6 +447,8 @@ def _migrate_v4_to_v5(conn: sqlite3.Connection) -> None:
              ON sa.shipment_snapshot_id=ss.id AND sa.batch_id=q.batch_id
            WHERE sr.restock_quantity>0 ORDER BY sr.id"""
     ).fetchall():
+        if record["unit_cost_cents"] is None or record["cost_cents"] != record["unit_cost_cents"] * record["quantity"]:
+            raise DatabaseMigrationError(f"销售退货 #{record['id']} 的成本无法与原出库快照核对")
         conn.execute(
             """INSERT OR IGNORE INTO inventory_movements(
                 movement_date,movement_type,product_id,batch_id,quantity_delta,
@@ -454,8 +458,8 @@ def _migrate_v4_to_v5(conn: sqlite3.Connection) -> None:
             (
                 record["return_date"], "sales_return", record["product_id"],
                 record["batch_id"], record["restock_quantity"],
-                record["purchase_price_cents"],
-                record["restock_quantity"] * record["purchase_price_cents"],
+                record["unit_cost_cents"],
+                record["restock_quantity"] * record["unit_cost_cents"],
                 "sales_return", str(record["id"]), record["allocation_id"],
                 record["ledger_entry_id"], "", f"sales-return:{record['id']}:batch:{record['batch_id']}",
             ),
@@ -818,6 +822,8 @@ def migrate_database(db_path: str | Path) -> BackupInfo | None:
                     ("operating_finance_ledger",),
                 )
             if version < 5:
+                if version == 4:
+                    _verify_v4_schema(conn)
                 _migrate_v4_to_v5(conn)
                 conn.execute(
                     "INSERT OR REPLACE INTO schema_migrations(version, name) VALUES (5,?)",

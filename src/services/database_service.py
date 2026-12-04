@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import os
 
 from src.diagnostics import phase
 from src.models.connection import (
@@ -90,7 +91,7 @@ def _require_clean_database(path):
 
 
 @contextmanager
-def prepare_database_restore(backup_path, db_path=None, *, backup_format="sqlite"):
+def prepare_database_restore(backup_path, db_path=None, *, backup_format="sqlite", expected_schema=None):
     """Validate a private snapshot before presenting any destructive confirmation."""
     source = Path(backup_path).expanduser().resolve()
     target = Path(db_path or get_database_path()).expanduser().resolve()
@@ -110,6 +111,8 @@ def prepare_database_restore(backup_path, db_path=None, *, backup_format="sqlite
                 if integrity != "ok":
                     raise DatabaseRestoreError("备份文件完整性检查失败")
                 copy_database(source, staged)
+                if expected_schema is not None and database_version_and_integrity(staged)[0] != expected_schema:
+                    raise DatabaseRestoreError(f"请选择 schema {expected_schema} 的 SQLite 备份。")
                 migrate_database(staged)
             else:
                 raise ValueError("不支持的备份类型")
@@ -120,6 +123,29 @@ def prepare_database_restore(backup_path, db_path=None, *, backup_format="sqlite
         except Exception as exc:
             raise DatabaseRestoreError(f"恢复预检失败，当前库未替换：{exc}") from exc
         yield prepared
+
+
+def require_unused_trial_target(target: Path) -> None:
+    traces = [target, target.with_name("source-confirmed-v1"), target.parent / "backup"]
+    traces.extend(target.with_name(target.name + suffix) for suffix in ("-wal", "-shm", "-journal"))
+    if any(os.path.lexists(path) for path in traces):
+        raise DatabaseRestoreError("此 Windows 用户已有业务库或备份记录。请在新的试用账户或虚拟机中创建试用库。")
+
+
+def create_trial_database(prepared: PreparedRestore, target: Path) -> None:
+    """Publish a complete verified snapshot only into a previously unused profile."""
+    require_unused_trial_target(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=target.parent, prefix="trial-") as folder:
+        ready = Path(folder) / "ready.db"
+        copy_database(prepared.staged, ready)
+        _require_clean_database(ready)
+        require_unused_trial_target(target)
+        # Both operations fail if another process has just created the target.
+        if os.name == "nt":
+            ready.rename(target)
+        else:
+            os.link(ready, target)
 
 
 @phase("restore")

@@ -43,6 +43,9 @@ $exe = Join-Path $installed 'StockMate.exe'
 if ((Get-FileHash -LiteralPath $exe).Hash -ne (Get-FileHash -LiteralPath $CandidateExe).Hash) { throw '程序哈希不同。' }
 $shortcut = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'StockMate.lnk'
 if ((New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath -ne $exe) { throw '快捷方式目标错误。' }
+$trialShortcut = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'StockMate - 从旧库备份创建试用库.lnk'
+$trial = (New-Object -ComObject WScript.Shell).CreateShortcut($trialShortcut)
+if ($trial.TargetPath -ne $exe -or $trial.Arguments -ne '--create-trial') { throw '试用快捷方式目标或参数错误。' }
 $uninstall = (Get-ItemProperty -LiteralPath $registry).UninstallString.Trim('"')
 if ((Invoke-Setup $uninstall) -ne 0 -or (Test-Path -LiteralPath $exe)) { throw '卸载失败。' }
 Assert-Data

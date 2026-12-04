@@ -80,6 +80,9 @@ def write_portable_metadata(output: Path, executable: Path, report: dict) -> Non
     (output / "README-使用说明.txt").write_text(
         "货管家 · StockMate\n\n"
         "请通过安装包安装。首次启动请确认业务库来源，旧版用户可手动定位旧库。\n"
+        "只想试用 schema 4 旧库：在旧版“数据安全”菜单创建 SQLite 备份。"
+        "在干净的 Windows 虚拟机中安装本候选版，从开始菜单选择“StockMate - 从旧库备份创建试用库”。"
+        "选择备份，核对来源、试用库位置和对账结果后确认。试用结束后回到原环境继续使用旧版。\n"
         "请不要把客户数据、数据库备份或 crash.log 放入程序发布目录。\n\n"
         f"应用版本：{APP_VERSION}\n"
         f"数据库 schema：{SCHEMA_VERSION}\n",

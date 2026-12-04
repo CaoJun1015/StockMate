@@ -30,7 +30,7 @@ from src.services.database_service import (
 from src import diagnostics
 from src.instance_lock import acquire, InstanceBusy
 from src.models.migrations import NewerDatabaseError
-from src.ui.startup_source import select_source
+from src.ui.startup_source import select_source, select_trial_backup
 from src.ui.diagnostic_dialog import error_dialog, export_dialog, viewer
 from src.ui.style import APP_STYLE
 from src.ui.display_labels import OBJECT_LABELS
@@ -707,9 +707,13 @@ def main():
         error_dialog(None, "无法启动第二个实例", str(exc), identity)
         return 1
     try:
-        if not select_source():
+        creating_trial = "--create-trial" in sys.argv[1:]
+        choose_source = select_trial_backup if creating_trial else select_source
+        if not choose_source():
             return 0
         window = MainWindow()
+        if creating_trial:
+            window.setWindowTitle(f"{APP_DISPLAY_NAME} · 旧库副本试用")
         if getattr(sys, "frozen", False):
             get_database_path().with_name("source-confirmed-v1").touch()
     except Exception as exc:
