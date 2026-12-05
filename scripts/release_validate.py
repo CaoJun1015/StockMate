@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT))
 
 from src.models.schema import SCHEMA_VERSION
 from src.version import APP_VERSION
+from scripts.build_installer import compile_installer
 
 
 LOCKED_PACKAGES = (
@@ -78,7 +79,10 @@ def write_portable_metadata(output: Path, executable: Path, report: dict) -> Non
     }
     (output / "README-使用说明.txt").write_text(
         "货管家 · StockMate\n\n"
-        "这是便携版程序。首次启动会在用户数据目录创建数据库。\n"
+        "请通过安装包安装。首次启动请确认业务库来源，旧版用户可手动定位旧库。\n"
+        "只想试用 schema 4 旧库：在旧版“数据安全”菜单创建 SQLite 备份。"
+        "在干净的 Windows 虚拟机中安装本候选版，从开始菜单选择“StockMate - 从旧库备份创建试用库”。"
+        "选择备份，核对来源、试用库位置和对账结果后确认。试用结束后回到原环境继续使用旧版。\n"
         "请不要把客户数据、数据库备份或 crash.log 放入程序发布目录。\n\n"
         f"应用版本：{APP_VERSION}\n"
         f"数据库 schema：{SCHEMA_VERSION}\n",
@@ -109,6 +113,7 @@ def write_portable_metadata(output: Path, executable: Path, report: dict) -> Non
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, help="candidate directory (must not exist)")
+    parser.add_argument("--iscc", default="ISCC.exe", help="Inno Setup compiler path")
     args = parser.parse_args()
     if sys.version_info[:2] != (3, 11):
         raise RuntimeError("发布验证固定使用 Python 3.11；请按 requirements-release.lock 重建环境")
@@ -119,7 +124,7 @@ def main() -> int:
     status = git_output("status", "--porcelain=v1")
     report = {
         "candidate_status": "local-validation-only" if status else "local-release-candidate",
-        "release_eligible": not bool(status),
+        "release_eligible": False,  # Machine upgrade/uninstall and cross-session acceptance are separate.
         "source_commit": git_output("rev-parse", "HEAD"),
         "workspace_status": status.splitlines(),
         "app_version": APP_VERSION,
@@ -153,11 +158,15 @@ def main() -> int:
             stage = "packaged-startup"
             run([sys.executable, "scripts/validate_packaged_startup.py", str(executable)], env=build_env)
             report["validation"]["packaged_startup"] = "passed"
-            stage = "portable-output"
+            stage = "installer"
+            setup = compile_installer(executable, output, args.iscc)
+            report["installer"] = {"name": setup.name, "sha256": sha256(setup)}
+            stage = "candidate-output"
             write_portable_metadata(output, executable, report)
             shutil.rmtree(dist_path, ignore_errors=True)
             allowed = {
                 executable.name,
+                setup.name,
                 "README-使用说明.txt",
                 "SHA256SUMS.txt",
                 "version.json",

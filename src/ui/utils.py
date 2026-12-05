@@ -107,7 +107,10 @@ def _global_excepthook(exc_type, exc_value, exc_tb):
     from PyQt6.QtWidgets import QMessageBox
     log_path = _write_crash_log(exc_type, exc_value, exc_tb)
     log_hint = str(log_path) if log_path else "日志文件"
-    QMessageBox.critical(
+    from src import diagnostics
+    from src.ui.diagnostic_dialog import error_dialog
+    identity = diagnostics.handled(exc_value)
+    error_dialog(
         None, "程序异常",
-        f"程序发生未处理的异常：\n\n{exc_value}\n\n详细信息已写入 {log_hint}"
+        f"程序发生未处理的异常：\n\n{exc_value}\n\n详细信息已写入 {log_hint}", identity
     )

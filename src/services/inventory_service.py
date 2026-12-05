@@ -45,6 +45,10 @@ from src.services.exceptions import (
     ValidationError,
 )
 from src.services.ledger_posting_service import LedgerPostingService
+from src.services.party_service import SupplierService
+
+
+SQLITE_MAX_INTEGER = 2**63 - 1
 
 
 class InventoryService:
@@ -142,6 +146,8 @@ class InventoryService:
         date: str,
         remark: str = "",
         supplier_id: int | None = None,
+        supplier_name: str | None = None,
+        selected_supplier_name: str | None = None,
         sn_list: str = "",
         settlement_mode: str = "credit",
         account_id: int | None = None,
@@ -150,27 +156,34 @@ class InventoryService:
             isinstance(purchase_price_cents, bool)
             or not isinstance(purchase_price_cents, int)
             or purchase_price_cents < 0
+            or isinstance(quantity, bool)
+            or not isinstance(quantity, int)
             or quantity <= 0
+            or purchase_price_cents * quantity > SQLITE_MAX_INTEGER
         ):
             raise ValidationError("进价必须为非负整数分且数量必须大于 0")
         if settlement_mode not in ("credit", "paid"):
             raise ValidationError("结算方式必须为赊购或现付")
-        if settlement_mode == "credit" and supplier_id is None:
+        if supplier_name is None and settlement_mode == "credit" and supplier_id is None:
             raise ValidationError("赊购必须选择供应商")
 
         with transaction(self.db_path) as conn:
             LedgerPostingService.require_enabled(conn, date)
             if not get_active_entity(conn, "products", product_id):
                 raise NotFoundError("机型不存在或已删除")
-            if supplier_id is not None and not get_active_entity(
-                conn, "suppliers", supplier_id
-            ):
-                raise NotFoundError("供应商不存在或已删除")
             account = None
             if settlement_mode == "paid":
                 if account_id is None:
                     raise ValidationError("现付入库必须选择资金账户")
                 account = LedgerPostingService.require_cash_account(conn, account_id)
+
+            if supplier_name is not None:
+                supplier_id = SupplierService.resolve_for_receipt(
+                    conn, supplier_name, supplier_id, selected_supplier_name)
+            if settlement_mode == "credit" and supplier_id is None:
+                raise ValidationError("赊购必须选择或输入供应商")
+            if supplier_id is not None and not get_active_entity(conn, "suppliers", supplier_id):
+                raise NotFoundError("供应商不存在或已删除")
 
             batch_id = insert_batch(
                 conn,
@@ -367,10 +380,10 @@ class InventoryService:
                         f"批次#{batch_id}填写SN后，SN数量必须等于出库数量"
                     )
                 if len(set(item_sns)) != len(item_sns):
-                    raise ValidationError(f"批次#{batch_id}存在重复SN")
+                    raise ValidationError(f"批次#{batch_id}存在重复SN", diagnostic_code="SN_INVALID")
                 duplicates = (set(item_sns) & request_sns) | (set(item_sns) & existing_sns)
                 if duplicates:
-                    raise ValidationError(f"SN已出库或重复：{sorted(duplicates)[0]}")
+                    raise ValidationError(f"SN已出库或重复：{sorted(duplicates)[0]}", diagnostic_code="SN_INVALID")
                 batch_sns = set(normalize_sn_list(batch.get("sn_list", "")))
                 complete_batch_sns = len(batch_sns) == batch["quantity"]
                 unknown = set(item_sns) - batch_sns

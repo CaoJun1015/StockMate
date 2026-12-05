@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import os
 
+from src.diagnostics import phase
 from src.models.connection import (
     create_backup, get_database_path, transaction, copy_database, connect,
     database_version_and_integrity, file_sha256, DatabaseRestoreError, RestoreInfo,
@@ -24,15 +26,32 @@ def reconcile_database(db_path=None) -> ReconciliationReport:
     return ReconciliationService(db_path or get_database_path()).run()
 
 
+def database_source_summary(path):
+    with closing(connect(path, read_only=True)) as conn:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        counts = conn.execute("SELECT (SELECT count(*) FROM products), "
+                              "(SELECT count(*) FROM batches), (SELECT count(*) FROM quotes)").fetchone()
+    return f"schema {version} · 机型 {counts[0]} / 批次 {counts[1]} / 报价 {counts[2]}"
+
+
+def current_database_is_empty(path):
+    with closing(connect(path, read_only=True)) as conn:
+        if conn.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+            return False
+        try:
+            require_empty_import_target(conn)
+        except ValueError:
+            return False
+    return True
+
+
 def initialize_database(db_path=None) -> tuple[bool, str]:
     path = Path(db_path or get_database_path())
     migration_backup = migrate_database(path)
     report = reconcile_database(path)
-    reconciliation_note = (
-        "自动对账通过"
-        if report.is_clean
-        else f"自动对账发现 {len(report.issues)} 个问题，请在“数据安全”菜单查看"
-    )
+    if not report.is_clean:
+        raise DatabaseRestoreError("启动对账失败，请核实业务库后重试。\n" + report.format_text())
+    reconciliation_note = "自动对账通过"
     try:
         regular_backup = create_backup(path)
         backup_note = (
@@ -91,7 +110,7 @@ def _require_clean_database(path):
 
 
 @contextmanager
-def prepare_database_restore(backup_path, db_path=None, *, backup_format="sqlite"):
+def prepare_database_restore(backup_path, db_path=None, *, backup_format="sqlite", expected_schema=None):
     """Validate a private snapshot before presenting any destructive confirmation."""
     source = Path(backup_path).expanduser().resolve()
     target = Path(db_path or get_database_path()).expanduser().resolve()
@@ -111,6 +130,8 @@ def prepare_database_restore(backup_path, db_path=None, *, backup_format="sqlite
                 if integrity != "ok":
                     raise DatabaseRestoreError("备份文件完整性检查失败")
                 copy_database(source, staged)
+                if expected_schema is not None and database_version_and_integrity(staged)[0] != expected_schema:
+                    raise DatabaseRestoreError(f"请选择 schema {expected_schema} 的 SQLite 备份。")
                 migrate_database(staged)
             else:
                 raise ValueError("不支持的备份类型")
@@ -123,6 +144,30 @@ def prepare_database_restore(backup_path, db_path=None, *, backup_format="sqlite
         yield prepared
 
 
+def require_unused_trial_target(target: Path) -> None:
+    traces = [target, target.with_name("source-confirmed-v1"), target.parent / "backup"]
+    traces.extend(target.with_name(target.name + suffix) for suffix in ("-wal", "-shm", "-journal"))
+    if any(os.path.lexists(path) for path in traces):
+        raise DatabaseRestoreError("此 Windows 用户已有业务库或备份记录。请在新的试用账户或虚拟机中创建试用库。")
+
+
+def create_trial_database(prepared: PreparedRestore, target: Path) -> None:
+    """Publish a complete verified snapshot only into a previously unused profile."""
+    require_unused_trial_target(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=target.parent, prefix="trial-") as folder:
+        ready = Path(folder) / "ready.db"
+        copy_database(prepared.staged, ready)
+        _require_clean_database(ready)
+        require_unused_trial_target(target)
+        # Both operations fail if another process has just created the target.
+        if os.name == "nt":
+            ready.rename(target)
+        else:
+            os.link(ready, target)
+
+
+@phase("restore")
 def apply_database_restore(prepared: PreparedRestore, db_path=None) -> RestoreInfo:
     """Caller suspends UI writes; only a validated staging copy can be applied."""
     target = Path(db_path or get_database_path()).expanduser().resolve()
@@ -142,6 +187,8 @@ def apply_database_restore(prepared: PreparedRestore, db_path=None) -> RestoreIn
     except Exception as exc:
         if safety:
             try:
+                if file_sha256(safety.path) != safety.sha256:
+                    raise ValueError("安全备份摘要发生变化")
                 copy_database(safety.path, target)
                 if database_version_and_integrity(target)[1] != "ok":
                     raise ValueError("安全备份回滚完整性检查失败")

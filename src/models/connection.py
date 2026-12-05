@@ -12,6 +12,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Iterator
 
+from src.diagnostics import transaction_event
+
 
 def get_app_path() -> Path:
     if getattr(sys, "frozen", False):
@@ -21,7 +23,7 @@ def get_app_path() -> Path:
 
 def get_data_dir() -> Path:
     override = os.environ.get("DIAOHUO_DATA_DIR")
-    if override:
+    if override and not getattr(sys, "frozen", False):
         return Path(override).expanduser().resolve()
     if getattr(sys, "frozen", False):
         local_app_data = os.environ.get("LOCALAPPDATA")
@@ -67,11 +69,20 @@ def transaction(
     conn = connect(db_path)
     try:
         conn.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
-        yield conn
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
+        transaction_event("started")
+        try:
+            yield conn
+            conn.commit()
+        except BaseException:
+            active = conn.in_transaction
+            try:
+                conn.rollback()
+            except BaseException:
+                transaction_event("unknown")
+                raise
+            transaction_event("rolled_back" if active else "unknown")
+            raise
+        transaction_event("committed")
     finally:
         conn.close()
 

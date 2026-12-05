@@ -1,0 +1,76 @@
+name: Windows acceptance
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  candidate:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11.9'
+          cache: pip
+          cache-dependency-path: requirements-release.lock
+      - run: python -m pip install -r requirements-release.lock
+      - name: Source regression on temporary databases
+        env:
+          QT_QPA_PLATFORM: offscreen
+          DIAOHUO_DATA_DIR: ${{ runner.temp }}\stockmate-source-tests
+          PYTHONUTF8: '1'
+        run: python -B -m unittest discover -s tests -v
+      - name: Build and start the candidate
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          python -B scripts/release_validate.py --output release-candidates/ci --iscc $iscc
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stockmate-candidate
+          path: release-candidates/ci/
+          if-no-files-found: error
+          retention-days: 3
+
+  installed-trial:
+    needs: candidate
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11.9'
+      - uses: actions/download-artifact@v4
+        with:
+          name: stockmate-candidate
+          path: release-candidates/ci
+      - name: Install, open the trial shortcut, upgrade, uninstall and reinstall
+        env:
+          EXPECTED_COMMIT: ${{ github.event.pull_request.head.sha }}
+          PYTHONUTF8: '1'
+        run: |
+          $candidate = Resolve-Path 'release-candidates/ci'
+          $report = Get-Content "$candidate/release-validation.json" -Raw | ConvertFrom-Json
+          if ($report.source_commit -ne $env:EXPECTED_COMMIT -or $report.workspace_status.Count) { throw 'Unexpected build source' }
+          $exe = Join-Path $candidate $report.artifact.name
+          $setup = Join-Path $candidate $report.installer.name
+          if ((Get-FileHash $exe).Hash -ne $report.artifact.sha256 -or (Get-FileHash $setup).Hash -ne $report.installer.sha256) { throw 'Candidate digest mismatch' }
+          $source = Join-Path $env:RUNNER_TEMP 'schema4-fixture/diaohuo.db'
+          python -B tests/schema4_fixture.py $source
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./scripts/validate_installer.ps1 -SetupPath $setup -CandidateExe $exe -TrialBackup $source

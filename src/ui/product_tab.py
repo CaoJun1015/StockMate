@@ -6,6 +6,7 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import Qt
 
+from src.ui.diagnostic_dialog import refreshed
 from src.models.queries import list_products
 from src.services.exceptions import ServiceError
 from src.services.product_service import ProductService
@@ -65,6 +66,7 @@ class ProductTab(QWidget):
         self.product_table.itemSelectionChanged.connect(self.on_product_selected)
         layout.addWidget(self.product_table)
 
+    @refreshed
     def refresh_product_list(self, keyword=None):
         products = list_products(keyword or "")
 

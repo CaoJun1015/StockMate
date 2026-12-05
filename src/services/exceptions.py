@@ -6,7 +6,9 @@ class ServiceError(RuntimeError):
 
 
 class ValidationError(ServiceError):
-    pass
+    def __init__(self, message, *, diagnostic_code=None):
+        super().__init__(message)
+        self.diagnostic_code = diagnostic_code
 
 
 class NotFoundError(ServiceError):

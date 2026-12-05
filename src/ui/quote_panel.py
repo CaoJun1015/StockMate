@@ -10,6 +10,8 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import Qt
 
+from src import diagnostics
+from src.ui.diagnostic_dialog import tracked, refreshed, error_dialog
 from src.models.queries import (
     get_batch_detail,
     get_batch_remaining,
@@ -174,11 +176,14 @@ class QuotePanel(QWidget):
         self.product_label.setText("  ".join(parts))
         self.refresh()
 
+    @refreshed
     def refresh(self):
         if not self.current_product_id:
+            diagnostics.refresh_details.set({"error_code": "NO_SELECTION"})
             return
         
         batches = list_batches(self.current_product_id)
+        diagnostics.refresh_details.set({"row_count": len(batches)})
         
         suppliers = {s["id"]: s["name"] for s in list_suppliers()}
         
@@ -217,33 +222,32 @@ class QuotePanel(QWidget):
                 else:
                     self.tax_combo.setEditText(f"{int(default_tax * 100)}%")
 
+    @tracked("receipt", query=False)
     def on_add_batch(self):
         if not self.current_product_id:
+            diagnostics.rejection("NO_SELECTION")
             QMessageBox.warning(self, "提示", "请先选择机型")
             return
-        dlg = BatchDialog(self)
-        if dlg.exec():
-            data = dlg.get_data()
-            try:
-                self.inventory_service.receive_batch(
-                    product_id=self.current_product_id,
-                    purchase_price_cents=yuan_to_cents(data["price"]),
-                    quantity=data["quantity"],
-                    date=data["date"],
-                    remark=data["remark"],
-                    supplier_id=data["supplier_id"],
-                    sn_list=data["sn_list"],
-                    settlement_mode=data["settlement_mode"],
-                    account_id=data["account_id"],
-                )
-            except ServiceError as exc:
-                QMessageBox.warning(self, "入库失败", str(exc))
-                return
-            self.refresh()
+        def submit(data):
+            self.inventory_service.receive_batch(
+                product_id=self.current_product_id,
+                purchase_price_cents=yuan_to_cents(data["price"], strict=True),
+                quantity=data["quantity"], date=data["date"], remark=data["remark"],
+                supplier_id=data["supplier_id"], supplier_name=data["supplier_name"],
+                selected_supplier_name=data["selected_supplier_name"],
+                sn_list=data["sn_list"], settlement_mode=data["settlement_mode"],
+                account_id=data["account_id"],
+            )
 
+        dlg = BatchDialog(self, db_path=self.inventory_service.db_path, submit=submit)
+        if dlg.exec():
+            self.window().refresh_after_write()
+
+    @tracked("purchase_return", query=False)
     def on_return_batch(self):
         row = self.batch_table.currentRow()
         if row < 0:
+            diagnostics.rejection("NO_SELECTION")
             QMessageBox.warning(self, "提示", "请先选择要退货的批次")
             return
         item = self.batch_table.item(row, 0)
@@ -274,10 +278,10 @@ class QuotePanel(QWidget):
                 cash_refund_cents=yuan_to_cents(data["refund"]),
             )
         except ServiceError as exc:
-            QMessageBox.warning(self, "采购退货失败", str(exc))
+            error_dialog(self, "采购退货失败", str(exc), diagnostics.handled(exc))
             return
         QMessageBox.information(self, "成功", "采购退货已记录")
-        self.refresh()
+        self.window().refresh_after_write()
 
     def on_delete_batch(self):
         row = self.batch_table.currentRow()

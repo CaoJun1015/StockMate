@@ -712,3 +712,10 @@ def require_empty_import_target(conn: sqlite3.Connection) -> None:
             raise ValueError("目标库非空；不支持合并导入，请使用完整备份恢复")
     if "finance_settings" in tables and conn.execute("SELECT 1 FROM finance_settings WHERE enabled_at IS NOT NULL").fetchone():
         raise ValueError("目标库已启用财务；请使用完整备份恢复")
+
+
+def find_suppliers_by_exact_name(conn, name: str):
+    """Include deleted records so receipt resolution cannot silently recreate them."""
+    return [dict(row) for row in conn.execute(
+        "SELECT * FROM suppliers WHERE name = ? ORDER BY id", (name,)
+    )]
