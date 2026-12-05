@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -24,6 +24,25 @@ from src.services.reconciliation_service import (
 
 def reconcile_database(db_path=None) -> ReconciliationReport:
     return ReconciliationService(db_path or get_database_path()).run()
+
+
+def database_source_summary(path):
+    with closing(connect(path, read_only=True)) as conn:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        counts = conn.execute("SELECT (SELECT count(*) FROM products), "
+                              "(SELECT count(*) FROM batches), (SELECT count(*) FROM quotes)").fetchone()
+    return f"schema {version} · 机型 {counts[0]} / 批次 {counts[1]} / 报价 {counts[2]}"
+
+
+def current_database_is_empty(path):
+    with closing(connect(path, read_only=True)) as conn:
+        if conn.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+            return False
+        try:
+            require_empty_import_target(conn)
+        except ValueError:
+            return False
+    return True
 
 
 def initialize_database(db_path=None) -> tuple[bool, str]:

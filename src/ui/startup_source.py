@@ -1,4 +1,5 @@
 """Explicit first-run selection before business initialization."""
+import hashlib
 import os
 import sys
 from pathlib import Path
@@ -11,11 +12,12 @@ from src.models.connection import connect, copy_database, get_app_path, get_data
 from src.models.migrations import NewerDatabaseError, check_supported_schema
 from src.models.schema import SCHEMA_VERSION
 from src.services.database_service import (
-    apply_database_restore, create_trial_database, prepare_database_restore, require_unused_trial_target,
+    apply_database_restore, create_trial_database, current_database_is_empty, database_source_summary,
+    prepare_database_restore, require_unused_trial_target,
 )
 
 
-def candidates(target):
+def _candidate_paths(target):
     paths = [("标准目录", target), ("程序旁 data", get_app_path() / "data/diaohuo.db")]
     if os.environ.get("DIAOHUO_DATA_DIR"):
         paths.append(("历史环境变量", Path(os.environ["DIAOHUO_DATA_DIR"]) / "diaohuo.db"))
@@ -23,16 +25,35 @@ def candidates(target):
     for label, path in paths:
         path = path.resolve()
         if path.is_file() and path not in found:
-            try:
-                conn = connect(path, read_only=True)
-                try:
-                    version = conn.execute("PRAGMA user_version").fetchone()[0]
-                finally:
-                    conn.close()
-            except Exception:
-                version = "无法读取"
-            found[path] = f"{label} · schema {version} · {path}"
+            found[path] = label
     return found
+
+
+def candidates(target):
+    found = _candidate_paths(target)
+    for path, label in found.items():
+        try:
+            details = database_source_summary(path)
+        except Exception:
+            details = "无法读取业务摘要"
+        found[path] = f"{label} · {details} · {path}"
+    return found
+
+
+def _legacy_signature(target):
+    # The receipt remembers only the legacy files presented to the user.
+    files = []
+    for path in _candidate_paths(target):
+        if path != target:
+            wal = Path(str(path) + "-wal")
+            for file in (path, wal):
+                try:
+                    stat = file.stat()
+                except OSError:
+                    continue
+                files.append((str(file), stat.st_ino, stat.st_size, stat.st_mtime_ns))
+    if files:
+        return hashlib.sha256(repr(sorted(files)).encode("utf-8")).digest()
 
 
 def select_trial_backup():
@@ -59,13 +80,23 @@ def select_source():
     target = get_database_path()
     marker = target.with_name("source-confirmed-v1")
     frozen = getattr(sys, "frozen", False)
-    if frozen and not (marker.is_file() and target.is_file()):
+    confirmed = frozen and marker.is_file() and target.is_file()
+    signature = None
+    if frozen and (not confirmed or current_database_is_empty(target)):
+        signature = _legacy_signature(target)
+    receipt = target.with_name("empty-source-choice-v1")
+    reconsider = (confirmed and signature is not None and
+                  not (receipt.is_file() and receipt.read_bytes() == signature))
+    keep_standard = False
+    if frozen and (not confirmed or reconsider):
         found = candidates(target)
         options = list(found.values()) + ["手动定位旧库…"]
         if not target.exists():
             options.append("首次使用，创建空库")
-        choice, ok = QInputDialog.getItem(None, "选择权威业务库",
-            "请选择实际使用的业务库。旧版用户请先关闭旧程序；若列表缺少旧库，请手动定位。", options, -1, False)
+        prompt = "请选择实际使用的业务库。旧版用户请先关闭旧程序；若列表缺少旧库，请手动定位。"
+        if reconsider:
+            prompt = "当前标准库没有业务记录，检测到其他位置的数据库。请核对下列路径和记录数，再选择要使用的库。"
+        choice, ok = QInputDialog.getItem(None, "选择权威业务库", prompt, options, -1, False)
         if not ok or choice not in options:
             return False
         source = next((p for p, label in found.items() if label == choice), None)
@@ -74,6 +105,7 @@ def select_source():
             if not filename:
                 return False
             source = Path(filename).resolve()
+        keep_standard = signature is not None and (source == target or choice == "首次使用，创建空库")
         if source and source != target:
             check_supported_schema(source)
             check_supported_schema(target)
@@ -83,7 +115,8 @@ def select_source():
             if database_version_and_integrity(backup)[1] != "ok":
                 raise ValueError("旧库快照完整性检查失败")
             with prepare_database_restore(backup, target) as prepared:
-                text = f"旧库：{source}\n验证备份：{backup}\nSHA-256：{file_sha256(backup)}\n整库切换到：{target}\n已有目标库会先备份。继续？"
+                text = (f"旧库：{source}\n验证备份：{backup}\nSHA-256：{file_sha256(backup)}\n"
+                        f"{prepared.report.format_text()}\n整库切换到：{target}\n已有目标库会先备份。继续？")
                 if QMessageBox.question(None, "确认整库切换", text, defaultButton=QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
                     return False
                 apply_database_restore(prepared, target)
@@ -105,4 +138,7 @@ def select_source():
         finally:
             conn.close()
     diagnostics.describe_database(target, source, actual, SCHEMA_VERSION)
+    if keep_standard:
+        receipt.parent.mkdir(parents=True, exist_ok=True)
+        receipt.write_bytes(signature)
     return True

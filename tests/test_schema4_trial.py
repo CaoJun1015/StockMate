@@ -77,6 +77,73 @@ ReturnService().return_sale(quote, quantity=1, return_date=day, restock=True, re
              patch.object(QMessageBox, "question", return_value=answer):
             return startup_source.select_trial_backup()
 
+    def set_up_late_legacy_file(self):
+        initialize_database(self.target)
+        self.target.with_name("source-confirmed-v1").touch()
+        directory = self.root / "program"
+        old = directory / "data/diaohuo.db"
+        old.parent.mkdir(parents=True)
+        old.write_bytes(self.source.read_bytes())
+        app_path = patch.object(startup_source, "get_app_path", return_value=directory)
+        app_path.start()
+        self.addCleanup(app_path.stop)
+        return old
+
+    def test_confirmed_empty_profile_finds_late_schema4_file(self):
+        old = self.set_up_late_legacy_file()
+        before = file_sha256(old)
+        found = startup_source.candidates(self.target)
+        self.assertIn("机型 1 / 批次 1 / 报价 1", found[old])
+        self.assertIn("机型 0 / 批次 0 / 报价 0", found[self.target])
+        with patch.object(startup_source.QInputDialog, "getItem", return_value=("", False)):
+            self.assertFalse(startup_source.select_source())
+        with patch.object(startup_source.QInputDialog, "getItem", return_value=(found[old], True)), \
+             patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.No):
+            self.assertFalse(startup_source.select_source())
+        with closing(sqlite3.connect(self.target)) as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM quotes").fetchone()[0], 0)
+        with patch.object(startup_source.QInputDialog, "getItem", return_value=(found[old], True)), \
+             patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+            self.assertTrue(startup_source.select_source())
+        self.assertTrue(initialize_database(self.target)[0])
+        with closing(sqlite3.connect(self.target)) as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM quotes").fetchone()[0], 1)
+        self.assertEqual(file_sha256(old), before)
+        self.assertEqual(database_version_and_integrity(old), (4, "ok"))
+
+    def test_empty_profile_remembers_choice_until_legacy_file_changes(self):
+        old = self.set_up_late_legacy_file()
+        standard = startup_source.candidates(self.target)[self.target]
+        with patch.object(startup_source.QInputDialog, "getItem", return_value=(standard, True)) as pick:
+            self.assertTrue(startup_source.select_source())
+            self.assertTrue(startup_source.select_source())
+            self.assertEqual(pick.call_count, 1)
+            with closing(sqlite3.connect(old)) as conn:
+                conn.execute("INSERT INTO products(series) VALUES ('另一机型')")
+                conn.commit()
+            self.assertTrue(startup_source.select_source())
+            self.assertEqual(pick.call_count, 2)
+
+    def test_confirmed_database_with_customer_keeps_its_source(self):
+        self.set_up_late_legacy_file()
+        with closing(sqlite3.connect(self.target)) as conn:
+            conn.execute("INSERT INTO customers(name) VALUES ('模拟客户')")
+            conn.commit()
+        with patch.object(startup_source.QInputDialog, "getItem") as pick:
+            self.assertTrue(startup_source.select_source())
+            pick.assert_not_called()
+
+    def test_schema4_copy_at_standard_path_retains_business_rows(self):
+        self.target.parent.mkdir(parents=True)
+        self.target.write_bytes(self.source.read_bytes())
+        self.target.with_name("source-confirmed-v1").touch()
+        with patch.object(startup_source.QInputDialog, "getItem") as pick:
+            self.assertTrue(startup_source.select_source())
+            pick.assert_not_called()
+        self.assertTrue(initialize_database(self.target)[0])
+        self.assertEqual(database_version_and_integrity(self.target), (7, "ok"))
+        self.assertIn("机型 1 / 批次 1 / 报价 1", startup_source.database_source_summary(self.target))
+
     def test_trial_preserves_backup_and_business_evidence(self):
         before = file_sha256(self.source)
         self.assertTrue(self.choose(QMessageBox.StandardButton.Yes))
