@@ -1,15 +1,18 @@
 param(
     [Parameter(Mandatory)][string]$SetupPath,
     [Parameter(Mandatory)][string]$CandidateExe,
-    [string]$PreviousSetup
+    [string]$PreviousSetup,
+    [string]$TrialBackup
 )
 # Run inside a fresh, elevated Windows Sandbox with the artifact folder mapped read-only.
 $ErrorActionPreference = 'Stop'
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $principal = [Security.Principal.WindowsPrincipal]::new($identity)
-if ($identity.Name.Split('\')[-1] -ne 'WDAGUtilityAccount' -or
+$hosted = $env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and
+    $identity.Name.Split('\')[-1] -eq 'runneradmin'
+if ((-not $hosted -and $identity.Name.Split('\')[-1] -ne 'WDAGUtilityAccount') -or
     -not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    throw '此脚本仅允许在已提升权限的新 Windows Sandbox 内运行。'
+    throw '需要全新的管理员 Windows Sandbox 或一次性 GitHub 托管的 Windows 测试机。'
 }
 $installed = Join-Path $env:ProgramW6432 'StockMate'
 $data = Join-Path $env:LOCALAPPDATA 'StockMate'
@@ -28,10 +31,36 @@ if ((Invoke-Setup $SetupPath @("/DIR=""$rejected""")) -eq 0 -or (Test-Path -Lite
 $first = if ($PreviousSetup) { $PreviousSetup } else { $SetupPath }
 if ((Invoke-Setup $first) -ne 0) { throw '首次安装失败。' }
 $backup = Join-Path $data 'backup'
-New-Item -ItemType Directory -Path $backup | Out-Null
-# Opaque canaries exercise installer byte preservation only. Never start the application on them.
-$files = @((Join-Path $data 'diaohuo.db'), (Join-Path $backup 'install-test.db'))
-foreach ($file in $files) { [IO.File]::WriteAllBytes($file, [Guid]::NewGuid().ToByteArray()) }
+$database = Join-Path $data 'diaohuo.db'
+$trialShortcut = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'StockMate - 从旧库备份创建试用库.lnk'
+if ($TrialBackup) {
+    $source = (Resolve-Path -LiteralPath $TrialBackup).Path
+    $sourceHash = (Get-FileHash -LiteralPath $source).Hash
+    $process = Start-Process -FilePath $trialShortcut -WorkingDirectory (Split-Path $source) -PassThru
+    try {
+        $deadline = (Get-Date).AddSeconds(60)
+        do {
+            $child = Get-CimInstance Win32_Process -Filter "ParentProcessId=$($process.Id) AND Name='StockMate.exe'"
+            if ($child) { break }
+            Start-Sleep -Milliseconds 200
+        } while ((Get-Date) -lt $deadline -and -not $process.HasExited)
+        if (-not $child) { throw '试用快捷方式未启动 StockMate 子进程。' }
+        & "$PSScriptRoot/validate_trial_dialog.ps1" -ChildProcess $child.ProcessId -Source $source
+        if (-not $process.WaitForExit(15000) -or $process.ExitCode -ne 0) { throw '试用窗口退出异常。' }
+    } finally {
+        if (-not $process.HasExited) { $process.Kill($true) }
+    }
+    if ((Get-FileHash -LiteralPath $source).Hash -ne $sourceHash) { throw '原始模拟备份已改变。' }
+    python -B "$PSScriptRoot/verify_trial_copy.py" $source $database
+    if ($LASTEXITCODE -ne 0) { throw '试用数据核对失败。' }
+    $backups = @(Get-ChildItem -LiteralPath $backup -Filter '*.db' -File)
+    if (-not $backups.Count) { throw '未发现启动安全备份。' }
+    $files = @($database) + $backups.FullName
+} else {
+    New-Item -ItemType Directory -Path $backup | Out-Null
+    $files = @($database, (Join-Path $backup 'install-test.db'))
+    foreach ($file in $files) { [IO.File]::WriteAllBytes($file, [Guid]::NewGuid().ToByteArray()) }
+}
 $before = @($files | Get-FileHash | Select-Object -ExpandProperty Hash)
 function Assert-Data {
     $after = @($files | Get-FileHash | Select-Object -ExpandProperty Hash)
@@ -43,12 +72,12 @@ $exe = Join-Path $installed 'StockMate.exe'
 if ((Get-FileHash -LiteralPath $exe).Hash -ne (Get-FileHash -LiteralPath $CandidateExe).Hash) { throw '程序哈希不同。' }
 $shortcut = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'StockMate.lnk'
 if ((New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath -ne $exe) { throw '快捷方式目标错误。' }
-$trialShortcut = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'StockMate - 从旧库备份创建试用库.lnk'
 $trial = (New-Object -ComObject WScript.Shell).CreateShortcut($trialShortcut)
 if ($trial.TargetPath -ne $exe -or $trial.Arguments -ne '--create-trial') { throw '试用快捷方式目标或参数错误。' }
 $uninstall = (Get-ItemProperty -LiteralPath $registry).UninstallString.Trim('"')
 if ((Invoke-Setup $uninstall) -ne 0 -or (Test-Path -LiteralPath $exe)) { throw '卸载失败。' }
 Assert-Data
+'卸载后数据和备份 SHA-256 核对通过。'
 if ((Invoke-Setup $SetupPath) -ne 0) { throw '重装失败。' }
 Assert-Data
 '通过：固定目录、安装、覆盖、快捷方式、卸载及重装保留模拟数据。'

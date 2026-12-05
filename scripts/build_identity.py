@@ -40,4 +40,3 @@ def windows_version_info(version):
                              OS=0x40004, fileType=1, subtype=0, date=(0, 0)),
         kids=[vi.StringFileInfo([vi.StringTable("040904B0", strings)]),
               vi.VarFileInfo([vi.VarStruct("Translation", [0x0409, 1200])])])
-

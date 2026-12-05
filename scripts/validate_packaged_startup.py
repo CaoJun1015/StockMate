@@ -22,7 +22,10 @@ def require_isolation():
     sandbox = os.environ.get("USERNAME", "").lower() == "wdagutilityaccount"
     managed = (local.name.startswith("#!sandbox.") and "AC" in local.parts
                and b"S-1-16-4096" in subprocess.check_output(["whoami", "/groups"]))
-    if not (sandbox or managed):
+    hosted = (os.environ.get("GITHUB_ACTIONS") == "true"
+              and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+              and os.environ.get("USERNAME", "").lower() == "runneradmin")
+    if not (sandbox or managed or hosted):
         raise RuntimeError("请在 Windows Sandbox 或受管低完整性隔离配置中运行。")
     if (local / "StockMate").exists():
         raise RuntimeError("隔离配置已含 StockMate 数据，请使用新的隔离环境。")

@@ -1,16 +1,15 @@
-import io
 import os
 import sqlite3
-import subprocess
 import sys
 import tempfile
 import unittest
-import zipfile
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
 from PyQt6.QtWidgets import QMessageBox
+
+from schema4_fixture import create_schema4_fixture
 
 from src.models.connection import DatabaseRestoreError, database_version_and_integrity, file_sha256
 from src.services.database_service import initialize_database, prepare_database_restore, create_trial_database
@@ -20,43 +19,10 @@ from src.ui import startup_source
 class Schema4TrialTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        # Use the historical services themselves to create posted records, including
-        # integer-cent amounts, a shipment, a partial return and their audit trail.
         folder = tempfile.TemporaryDirectory(dir=Path.cwd())
         cls.addClassCleanup(folder.cleanup)
-        root = Path(folder.name)
-        old = root / "old"
-        archive = subprocess.check_output(["git", "archive", "--format=zip", "a560d56", "src"])
-        with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
-            bundle.extractall(old)
-        cls.fixture = root / "legacy/diaohuo.db"
-        seed = """
-from src.models.connection import get_database_path
-from src.models.migrations import migrate_database
-from src.models.schema import SCHEMA_VERSION
-from src.services.finance_service import FinanceService
-from src.services.inventory_service import InventoryService
-from src.services.product_service import ProductService
-from src.services.party_service import CustomerService
-from src.services.order_service import OrderService
-from src.services.return_service import ReturnService
-
-assert SCHEMA_VERSION == 4
-migrate_database(get_database_path())
-day = "2026-10-01"
-account, = FinanceService().initialize_finance(day, [dict(name="模拟现金", opening_balance_cents=100000)])
-product = ProductService().create(series="模拟机型")
-customer = CustomerService().create(name="模拟客户")
-stock = InventoryService()
-batch = stock.receive_batch(product_id=product, purchase_price_cents=1234, quantity=3,
-                            date=day, settlement_mode="paid", account_id=account)
-quote = OrderService().create_quote(batch_id=batch, customer_id=customer, quote_price_cents=2345,
-                                    quote_quantity=2, quote_date=day)
-stock.ship_quote(quote, shipped_date=day)
-ReturnService().return_sale(quote, quantity=1, return_date=day, restock=True, reason="模拟退货")
-"""
-        env = dict(os.environ, PYTHONPATH=str(old), DIAOHUO_DATA_DIR=str(cls.fixture.parent))
-        subprocess.run([sys.executable, "-B", "-c", seed], cwd=old, env=env, check=True, timeout=30)
+        cls.fixture = Path(folder.name) / "legacy/diaohuo.db"
+        create_schema4_fixture(cls.fixture)
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory(dir=Path.cwd())
