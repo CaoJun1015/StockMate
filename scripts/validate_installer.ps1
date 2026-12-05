@@ -45,7 +45,7 @@ if ($TrialBackup) {
             Start-Sleep -Milliseconds 200
         } while ((Get-Date) -lt $deadline -and -not $process.HasExited)
         if (-not $child) { throw '试用快捷方式未启动 StockMate 子进程。' }
-        & "$PSScriptRoot/validate_trial_dialog.ps1" -ChildProcess $child.ProcessId -Source $source
+        & "$PSScriptRoot/validate_trial_dialog.ps1" -ChildProcess $child.ProcessId -Source $source -VerifySessionLock
         if (-not $process.WaitForExit(15000) -or $process.ExitCode -ne 0) { throw '试用窗口退出异常。' }
     } finally {
         if (-not $process.HasExited) { $process.Kill($true) }
@@ -71,9 +71,16 @@ Assert-Data
 $exe = Join-Path $installed 'StockMate.exe'
 if ((Get-FileHash -LiteralPath $exe).Hash -ne (Get-FileHash -LiteralPath $CandidateExe).Hash) { throw '程序哈希不同。' }
 $shortcut = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'StockMate.lnk'
-if ((New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath -ne $exe) { throw '快捷方式目标错误。' }
-$trial = (New-Object -ComObject WScript.Shell).CreateShortcut($trialShortcut)
-if ($trial.TargetPath -ne $exe -or $trial.Arguments -ne '--create-trial') { throw '试用快捷方式目标或参数错误。' }
+function Assert-Shortcut([string]$Path, [string]$ExpectedArguments) {
+    $file = Get-Item -LiteralPath $Path -ErrorAction Stop
+    $shell = New-Object -ComObject Shell.Application
+    $item = $shell.Namespace($file.DirectoryName).ParseName($file.Name)
+    $link = $item.GetLink
+    Write-Output "Shortcut $($file.Name) -> '$($link.Path)' '$($link.Arguments)'"
+    if ($link.Path -ne $exe -or $link.Arguments -ne $ExpectedArguments) { throw '安装后的快捷方式目标或参数错误。' }
+}
+Assert-Shortcut $shortcut ''
+Assert-Shortcut $trialShortcut '--create-trial'
 $uninstall = (Get-ItemProperty -LiteralPath $registry).UninstallString.Trim('"')
 if ((Invoke-Setup $uninstall) -ne 0 -or (Test-Path -LiteralPath $exe)) { throw '卸载失败。' }
 Assert-Data

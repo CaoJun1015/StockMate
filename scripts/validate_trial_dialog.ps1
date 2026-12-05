@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][int]$ChildProcess,[Parameter(Mandatory)][string]$Source)
+param([Parameter(Mandatory)][int]$ChildProcess,[Parameter(Mandatory)][string]$Source,[switch]$VerifySessionLock)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -TypeDefinition @'
@@ -75,4 +75,7 @@ if (-not $yes) { throw "Missing confirmation control: $labels" }
 Click-Control $yes
 $trial = Get-AppWindow '*旧库副本试用*'
 Write-Output "Packaged trial window: $($trial.Current.Name)"
+if ($VerifySessionLock) {
+    & "$PSScriptRoot/validate_session_lock.ps1" -WindowProcess $ChildProcess
+}
 $trial.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
