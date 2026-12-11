@@ -9,6 +9,7 @@ from src.models.finance_repository import (
     account_balance_cents,
     add_supplier_payment_allocation,
     finance_setup_control_totals,
+    find_ledger_entry_by_key,
     get_finance_category,
     get_finance_settings,
     get_ledger_account,
@@ -30,6 +31,7 @@ from src.models.finance_repository import (
     update_ledger_account,
 )
 from src.models.repositories import audit
+from src.services.business_request import document_id
 from src.services.exceptions import (
     DataConflictError,
     NotFoundError,
@@ -424,20 +426,23 @@ class FinanceService:
         customer_id: int | None = None,
         supplier_id: int | None = None,
         quote_id: int | None = None,
+        operation_id: str | None = None,
     ) -> int:
         amount_cents = self._positive_cents(amount_cents)
         with transaction(self.db_path) as conn:
             LedgerPostingService.require_enabled(conn, entry_date)
-            LedgerPostingService.require_cash_account(conn, account_id)
-            self._category(conn, category_id, "income")
-            token = uuid4().hex
+            token = document_id(operation_id)
+            key = f"manual-income:{token}"
+            if not find_ledger_entry_by_key(conn, key):
+                LedgerPostingService.require_cash_account(conn, account_id)
+                self._category(conn, category_id, "income")
             return LedgerPostingService.post(
                 conn,
                 entry_date=entry_date,
                 event_type="manual_income",
                 source_type="manual",
                 source_id=token,
-                idempotency_key=f"manual-income:{token}",
+                idempotency_key=key,
                 lines=[
                     {
                         "account_id": account_id,
@@ -470,20 +475,23 @@ class FinanceService:
         customer_id: int | None = None,
         supplier_id: int | None = None,
         quote_id: int | None = None,
+        operation_id: str | None = None,
     ) -> int:
         amount_cents = self._positive_cents(amount_cents)
         with transaction(self.db_path) as conn:
             LedgerPostingService.require_enabled(conn, entry_date)
-            LedgerPostingService.require_cash_account(conn, account_id)
-            self._category(conn, category_id, "expense")
-            token = uuid4().hex
+            token = document_id(operation_id)
+            key = f"manual-expense:{token}"
+            if not find_ledger_entry_by_key(conn, key):
+                LedgerPostingService.require_cash_account(conn, account_id)
+                self._category(conn, category_id, "expense")
             return LedgerPostingService.post(
                 conn,
                 entry_date=entry_date,
                 event_type="manual_expense",
                 source_type="manual",
                 source_id=token,
-                idempotency_key=f"manual-expense:{token}",
+                idempotency_key=key,
                 lines=[
                     {
                         "account_code": "EXPENSE",
@@ -513,22 +521,25 @@ class FinanceService:
         amount_cents: int,
         entry_date: str,
         remark: str = "",
+        operation_id: str | None = None,
     ) -> int:
         amount_cents = self._positive_cents(amount_cents)
         if from_account_id == to_account_id:
             raise ValidationError("转出和转入账户不能相同")
         with transaction(self.db_path) as conn:
             LedgerPostingService.require_enabled(conn, entry_date)
-            LedgerPostingService.require_cash_account(conn, from_account_id)
-            LedgerPostingService.require_cash_account(conn, to_account_id)
-            token = uuid4().hex
+            token = document_id(operation_id)
+            key = f"account-transfer:{token}"
+            if not find_ledger_entry_by_key(conn, key):
+                LedgerPostingService.require_cash_account(conn, from_account_id)
+                LedgerPostingService.require_cash_account(conn, to_account_id)
             return LedgerPostingService.post(
                 conn,
                 entry_date=entry_date,
                 event_type="account_transfer",
                 source_type="manual",
                 source_id=token,
-                idempotency_key=f"account-transfer:{token}",
+                idempotency_key=key,
                 lines=[
                     {"account_id": to_account_id, "debit_cents": amount_cents},
                     {"account_id": from_account_id, "credit_cents": amount_cents},
@@ -543,12 +554,16 @@ class FinanceService:
         delta_cents: int,
         entry_date: str,
         reason: str,
+        operation_id: str | None = None,
     ) -> int:
         if not delta_cents or not reason.strip():
             raise ValidationError("调整金额不能为 0，且必须填写原因")
         with transaction(self.db_path) as conn:
             LedgerPostingService.require_enabled(conn, entry_date)
-            LedgerPostingService.require_cash_account(conn, account_id)
+            token = document_id(operation_id)
+            key = f"funds-adjustment:{token}"
+            if not find_ledger_entry_by_key(conn, key):
+                LedgerPostingService.require_cash_account(conn, account_id)
             amount = abs(delta_cents)
             lines = (
                 [
@@ -561,14 +576,13 @@ class FinanceService:
                     {"account_id": account_id, "credit_cents": amount},
                 ]
             )
-            token = uuid4().hex
             return LedgerPostingService.post(
                 conn,
                 entry_date=entry_date,
                 event_type="funds_adjustment",
                 source_type="manual",
                 source_id=token,
-                idempotency_key=f"funds-adjustment:{token}",
+                idempotency_key=key,
                 lines=lines,
                 reason=reason,
             )

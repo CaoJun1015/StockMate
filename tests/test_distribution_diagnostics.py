@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from src.diagnostics import Recorder
+from src.models.schema import SCHEMA_VERSION
 from src.models.migrations import migrate_database, NewerDatabaseError
 
 
@@ -412,7 +413,7 @@ class RuntimeTests(unittest.TestCase):
             with patch.object(startup_source.QInputDialog,"getItem",return_value=(found[source],True)), \
                  patch.object(startup_source.QMessageBox,"question",return_value=QMessageBox.StandardButton.Yes):
                 self.assertTrue(startup_source.select_source())
-        self.assertEqual(database_version_and_integrity(target),(7,"ok"))
+        self.assertEqual(database_version_and_integrity(target),(SCHEMA_VERSION,"ok"))
         self.assertEqual(file_sha256(source),before)
         self.assertTrue(list((target.parent/"backup").glob("pre_restore*.db")))
         conn = sqlite3.connect(target)
@@ -494,10 +495,7 @@ class RuntimeTests(unittest.TestCase):
     def test_program_rollback_on_verified_snapshot(self):
         """P05: run the preserved supplier-fix revision on a verified disposable v7 copy."""
         import io, subprocess, sys, os
-        from src.models.connection import create_backup, copy_database, file_sha256
-        self.test_real_window_rejection_and_shipment()
-        saved = create_backup(self.db, prefix="rollback_drill", retain=False)
-        self.assertEqual(file_sha256(saved.path),saved.sha256)
+        from src.models.connection import copy_database, file_sha256
         old_code = self.root/"old-code"
         old_code.mkdir()
         prior = subprocess.check_output(["git","archive","--format=zip","d82c029","src"])
@@ -505,7 +503,21 @@ class RuntimeTests(unittest.TestCase):
             archive.extractall(old_code)
         fixture = self.root/"old-profile/diaohuo.db"
         fixture.parent.mkdir()
-        copy_database(saved.path,fixture)
+        env = {**os.environ,"DIAOHUO_DATA_DIR":str(fixture.parent),"PYTHONPATH":str(old_code)}
+        seed = """
+from src.models.connection import get_database_path
+from src.models.migrations import migrate_database
+from src.services.finance_service import FinanceService
+from src.services.inventory_service import InventoryService
+from src.services.product_service import ProductService
+db = get_database_path()
+migrate_database(db)
+FinanceService(db).initialize_finance("2026-12-03", [dict(name="cash", opening_balance_cents=5000)])
+product = ProductService(db).create(series="test")
+InventoryService(db).receive_batch(product_id=product, purchase_price_cents=100, quantity=2,
+    date="2026-12-03", supplier_name="supplier")
+"""
+        subprocess.run([sys.executable,"-B","-c",seed],cwd=old_code,env=env,check=True,timeout=25)
         def facts():
             conn = sqlite3.connect(fixture)
             try:
@@ -516,11 +528,31 @@ class RuntimeTests(unittest.TestCase):
             finally:
                 conn.close()
         before = facts()
+        from src.models.migrations import DatabaseMigrationError
+        with patch("src.models.migrations._verify_database", side_effect=ValueError("injected")):
+            with self.assertRaises(DatabaseMigrationError) as failed:
+                migrate_database(fixture)
+        self.assertTrue(failed.exception.backup.path.exists())
+        with sqlite3.connect(fixture) as check:
+            self.assertEqual(check.execute("PRAGMA user_version").fetchone()[0], 7)
+            self.assertIsNone(check.execute(
+                "SELECT name FROM sqlite_master WHERE name='business_requests'").fetchone())
+        check.close()
+        self.assertEqual(before, facts())
+        saved = migrate_database(fixture)
+        self.assertEqual(file_sha256(saved.path), saved.sha256)
+        self.assertEqual(before, facts())
+        reject = subprocess.run([sys.executable,"-B","-c",
+            "from src.models.migrations import migrate_database; "
+            "from src.models.connection import get_database_path; migrate_database(get_database_path())"],
+            cwd=old_code,env=env,capture_output=True,timeout=25)
+        self.assertNotEqual(reject.returncode, 0)
+        self.assertEqual(before, facts())
+        copy_database(saved.path, fixture)
         script = ("from src.services.database_service import initialize_database,reconcile_database\n"
                   "from src.version import APP_VERSION\nfrom src.models.schema import SCHEMA_VERSION\n"
                   "assert APP_VERSION=='1.17.1' and SCHEMA_VERSION==7\n"
                   "assert initialize_database()[0] and reconcile_database().is_clean")
-        env = {**os.environ,"DIAOHUO_DATA_DIR":str(fixture.parent),"PYTHONPATH":str(old_code)}
         subprocess.run([sys.executable,"-B","-c",script],cwd=old_code,env=env,check=True,timeout=25)
         self.assertEqual(before,facts())
 

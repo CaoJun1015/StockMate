@@ -37,6 +37,8 @@ BACKUP_TABLES = (
     "sales_return_allocations",
     "purchase_returns",
     "payment_refund_allocations",
+    "business_requests",
+    "sn_attribution_reviews",
     "audit_events",
     "operation_logs",
     "price_snapshots",
@@ -1161,7 +1163,8 @@ def collect_reconciliation_snapshot(db_path=None, *, conn=None) -> dict:
                        COALESCE((
                            SELECT SUM(pr.amount_cents)
                            FROM purchase_returns pr
-                           WHERE pr.supplier_id=s.id
+                           JOIN batches b ON b.id=pr.batch_id
+                           WHERE pr.supplier_id=s.id AND b.deleted_at IS NULL
                        ),0) -
                        COALESCE((
                            SELECT SUM(
@@ -1174,7 +1177,8 @@ def collect_reconciliation_snapshot(db_path=None, *, conn=None) -> dict:
                        COALESCE((
                            SELECT SUM(pr.cash_refund_cents)
                            FROM purchase_returns pr
-                           WHERE pr.supplier_id=s.id
+                           JOIN batches b ON b.id=pr.batch_id
+                           WHERE pr.supplier_id=s.id AND b.deleted_at IS NULL
                        ),0) AS expected_cents
                 FROM suppliers s
                 WHERE s.balance_cents!=(
@@ -1186,7 +1190,8 @@ def collect_reconciliation_snapshot(db_path=None, *, conn=None) -> dict:
                     COALESCE((
                         SELECT SUM(pr.amount_cents)
                         FROM purchase_returns pr
-                        WHERE pr.supplier_id=s.id
+                        JOIN batches b ON b.id=pr.batch_id
+                        WHERE pr.supplier_id=s.id AND b.deleted_at IS NULL
                     ),0) -
                     COALESCE((
                         SELECT SUM(
@@ -1199,7 +1204,8 @@ def collect_reconciliation_snapshot(db_path=None, *, conn=None) -> dict:
                     COALESCE((
                         SELECT SUM(pr.cash_refund_cents)
                         FROM purchase_returns pr
-                        WHERE pr.supplier_id=s.id
+                        JOIN batches b ON b.id=pr.batch_id
+                        WHERE pr.supplier_id=s.id AND b.deleted_at IS NULL
                     ),0)
                 )
                 """
@@ -1291,6 +1297,35 @@ def collect_reconciliation_snapshot(db_path=None, *, conn=None) -> dict:
                 """
             ).fetchall()
         ]
+        request_issues = [dict(row) for row in conn.execute("""
+            SELECT r.id,r.operation FROM business_requests r
+            LEFT JOIN payments p ON p.id=r.payment_id
+            LEFT JOIN batches b ON b.id=r.batch_id
+            LEFT JOIN shipment_snapshots ss ON ss.id=r.shipment_id
+            LEFT JOIN sales_returns sr ON sr.id=r.sales_return_id
+            LEFT JOIN purchase_returns pr ON pr.id=r.purchase_return_id
+            WHERE (r.payment_id IS NOT NULL AND (
+                     p.entry_kind IS NOT 'payment'
+                     OR json_extract(r.input_json,'$.amount_cents') IS NOT p.amount_cents
+                     OR json_extract(r.input_json,'$.account_id') IS NOT p.account_id
+                     OR (r.operation='customer_receipt' AND (p.type IS NOT 'receivable'
+                         OR r.allocated_cents>p.amount_cents
+                         OR json_extract(r.input_json,'$.customer_id') IS NOT p.customer_id))
+                     OR (r.operation='supplier_payment' AND (p.type IS NOT 'payable'
+                         OR json_extract(r.input_json,'$.supplier_id') IS NOT p.supplier_id))))
+               OR (r.batch_id IS NOT NULL AND (
+                     json_extract(r.input_json,'$.product_id') IS NOT b.product_id
+                     OR json_extract(r.input_json,'$.quantity') IS NOT b.quantity))
+               OR (r.shipment_id IS NOT NULL AND (
+                     json_extract(r.input_json,'$.quote_id') IS NOT ss.quote_id
+                     OR EXISTS (SELECT 1 FROM json_each(r.warnings_json) WHERE type!='text')))
+               OR (r.sales_return_id IS NOT NULL AND (
+                     json_extract(r.input_json,'$.quote_id') IS NOT sr.quote_id
+                     OR json_extract(r.input_json,'$.quantity') IS NOT sr.quantity))
+               OR (r.purchase_return_id IS NOT NULL AND (
+                     json_extract(r.input_json,'$.batch_id') IS NOT pr.batch_id
+                     OR json_extract(r.input_json,'$.quantity') IS NOT pr.quantity))
+        """)]
         table_counts = {
             table: conn.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
             for table in (
@@ -1313,6 +1348,7 @@ def collect_reconciliation_snapshot(db_path=None, *, conn=None) -> dict:
             "receivables": receivable_issues,
             "net_allocations": net_allocation_issues,
             "payment_owners": owner_issues,
+            "business_requests": request_issues,
             "historical_stock_batches": stock_history["batch_count"],
             "historical_stock_units": stock_history["units"],
             "table_counts": table_counts,

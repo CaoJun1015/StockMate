@@ -26,6 +26,7 @@ from src.models.repositories import (
     payment_has_reversal,
     sync_quote_payment_state,
 )
+from src.services.business_request import BusinessRequest
 from src.services.exceptions import DataConflictError, NotFoundError, ValidationError
 from src.services.ledger_posting_service import LedgerPostingService
 
@@ -102,12 +103,20 @@ class PaymentService:
         *,
         account_id: int | None = None,
         supersedes_id: int | None = None,
+        request_key: str | None = None,
     ) -> PaymentReceipt:
         if isinstance(amount_cents, bool) or not isinstance(amount_cents, int):
             raise ValidationError("收款金额必须使用整数分")
         if amount_cents <= 0:
             raise ValidationError("收款金额必须大于 0")
         with transaction(self.db_path) as conn:
+            request = BusinessRequest(conn, "customer_receipt", request_key,
+                customer_id=customer_id, amount_cents=amount_cents, pay_date=pay_date,
+                account_id=account_id, method=method, remark=remark, supersedes_id=supersedes_id)
+            old = request.previous
+            if old:
+                return PaymentReceipt(old["payment_id"], old["allocated_cents"],
+                                      amount_cents - old["allocated_cents"])
             LedgerPostingService.require_enabled(conn, pay_date)
             if account_id is None:
                 raise ValidationError("请选择收款资金账户")
@@ -166,6 +175,7 @@ class PaymentService:
             log_operation(
                 conn, "收款", "payments", payment_id, f"金额分={amount_cents}"
             )
+            request.save(payment_id=payment_id, allocated_cents=amount_cents - unapplied)
             return PaymentReceipt(payment_id, amount_cents - unapplied, unapplied)
 
     def record_supplier_payment(
@@ -178,12 +188,19 @@ class PaymentService:
         *,
         account_id: int | None = None,
         supersedes_id: int | None = None,
+        request_key: str | None = None,
     ) -> int:
         if isinstance(amount_cents, bool) or not isinstance(amount_cents, int):
             raise ValidationError("付款金额必须使用整数分")
         if amount_cents <= 0:
             raise ValidationError("付款金额必须大于 0")
         with transaction(self.db_path) as conn:
+            request = BusinessRequest(conn, "supplier_payment", request_key,
+                supplier_id=supplier_id, amount_cents=amount_cents, pay_date=pay_date,
+                account_id=account_id, method=method, remark=remark, supersedes_id=supersedes_id)
+            old = request.previous
+            if old:
+                return old["payment_id"]
             LedgerPostingService.require_enabled(conn, pay_date)
             if account_id is None:
                 raise ValidationError("请选择付款资金账户")
@@ -243,6 +260,7 @@ class PaymentService:
             log_operation(
                 conn, "付款", "payments", payment_id, f"金额分={amount_cents}"
             )
+            request.save(payment_id=payment_id)
             return payment_id
 
     def _void_in_transaction(

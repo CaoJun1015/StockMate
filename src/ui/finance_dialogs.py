@@ -31,6 +31,7 @@ from src.models.finance_queries import (
     list_finance_categories,
     list_financial_accounts,
 )
+from src.models.inventory_repository import normalize_sn_list
 from src.models.queries import list_customers, list_suppliers
 from src.services.finance_service import DEFAULT_ACCOUNT_NAMES
 from src.services.exceptions import ServiceError
@@ -585,8 +586,8 @@ class ReturnDialog(QDialog):
             )
             self.allocation_table.horizontalHeader().setStretchLastSection(True)
             for row, allocation in enumerate(allocations):
-                available = max(
-                    allocation["quantity"] - allocation.get("returned_quantity", 0), 0
+                available = allocation.get(
+                    "returnable_quantity", max(allocation["quantity"] - allocation.get("returned_quantity", 0), 0)
                 )
                 for col, value in enumerate((
                     f"#{allocation['batch_id']}", allocation["quantity"],
@@ -656,10 +657,9 @@ class ReturnDialog(QDialog):
             target = next(
                 (
                     allocation for allocation, _, _ in self.allocation_rows
-                    if sn in [value.strip() for value in
-                              (allocation.get("sn_list", "") or "").split(",")]
-                    and sn not in [value.strip() for value in
-                                  (allocation.get("returned_sn_list", "") or "").split(",")]
+                    if sn in normalize_sn_list(allocation.get("sn_list"))
+                    and sn not in normalize_sn_list(allocation.get("returned_sn_list"))
+                    and sn not in normalize_sn_list(allocation.get("resold_sn_list"))
                 ),
                 None,
             )

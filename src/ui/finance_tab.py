@@ -27,7 +27,10 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from uuid import uuid4
+
 from src import diagnostics
+from src.ui.document_submission import refresh_saved_document, submit_document
 from src.ui.diagnostic_dialog import tracked, refreshed, error_dialog
 from src.models.finance_queries import (
     get_finance_dashboard,
@@ -548,6 +551,7 @@ class FinanceTab(QWidget):
         self._changed("经营记账已启用")
 
     def _manual_entry(self, kind):
+        operation_id = uuid4().hex
         dialog = ManualEntryDialog(kind, self, db_path=self.db_path)
         if not dialog.exec():
             return
@@ -555,28 +559,30 @@ class FinanceTab(QWidget):
         data["amount_cents"] = yuan_to_cents(data.pop("amount"))
         try:
             if kind == "income":
-                self.finance_service.record_income(**data)
+                submit_document(self, self.finance_service.record_income, operation_id=operation_id, **data)
             else:
-                self.finance_service.record_expense(**data)
+                submit_document(self, self.finance_service.record_expense, operation_id=operation_id, **data)
         except ServiceError as exc:
             QMessageBox.warning(self, "记账失败", str(exc))
             return
-        self._changed("记录已保存")
+        self._changed("记录已保存", saved_document=True)
 
     def _transfer(self):
+        operation_id = uuid4().hex
         dialog = TransferDialog(self, db_path=self.db_path)
         if not dialog.exec():
             return
         data = dialog.get_data()
         data["amount_cents"] = yuan_to_cents(data.pop("amount"))
         try:
-            self.finance_service.transfer(**data)
+            submit_document(self, self.finance_service.transfer, operation_id=operation_id, **data)
         except ServiceError as exc:
             QMessageBox.warning(self, "转账失败", str(exc))
             return
-        self._changed("账户转账已保存")
+        self._changed("账户转账已保存", saved_document=True)
 
     def _adjust(self, reconcile):
+        operation_id = uuid4().hex
         dialog = AdjustmentDialog(self, db_path=self.db_path, reconcile=reconcile)
         if not dialog.exec():
             return
@@ -588,13 +594,13 @@ class FinanceTab(QWidget):
                     actual_balance_cents=amount_cents, **data
                 )
             else:
-                self.finance_service.adjust_account(
-                    delta_cents=amount_cents, **data
+                submit_document(self, self.finance_service.adjust_account,
+                    operation_id=operation_id, delta_cents=amount_cents, **data
                 )
         except ServiceError as exc:
             QMessageBox.warning(self, "资金调整失败", str(exc))
             return
-        self._changed("资金账户已更新")
+        self._changed("资金账户已更新", saved_document=not reconcile)
 
     def _add_account(self):
         name, ok = QInputDialog.getText(self, "新增账户", "账户名称：")
@@ -672,6 +678,7 @@ class FinanceTab(QWidget):
 
     @tracked("receipt_payment", query=False)
     def _receive(self, customer_id, pending):
+        request_key = uuid4().hex
         dialog = PaymentDialog(
             self,
             title="客户收款",
@@ -682,21 +689,23 @@ class FinanceTab(QWidget):
             return
         data = dialog.get_data()
         try:
-            self.payment_service.receive_customer_payment(
+            submit_document(self, self.payment_service.receive_customer_payment,
                 customer_id,
                 yuan_to_cents(data["amount"]),
                 data["pay_date"],
                 data["method"],
                 data["remark"],
+                request_key=request_key,
                 account_id=data["account_id"],
             )
         except ServiceError as exc:
             error_dialog(self, "收款失败", str(exc), diagnostics.handled(exc))
             return
-        self._changed("客户收款已记录")
+        self._changed("客户收款已记录", saved_document=True)
 
     @tracked("supplier_payment", query=False)
     def _pay(self, supplier_id, pending):
+        request_key = uuid4().hex
         dialog = PaymentDialog(
             self,
             title="供应商付款",
@@ -708,18 +717,19 @@ class FinanceTab(QWidget):
             return
         data = dialog.get_data()
         try:
-            self.payment_service.record_supplier_payment(
+            submit_document(self, self.payment_service.record_supplier_payment,
                 supplier_id,
                 yuan_to_cents(data["amount"]),
                 data["pay_date"],
                 data["method"],
                 data["remark"],
+                request_key=request_key,
                 account_id=data["account_id"],
             )
         except ServiceError as exc:
             error_dialog(self, "付款失败", str(exc), diagnostics.handled(exc))
             return
-        self._changed("供应商付款已记录")
+        self._changed("供应商付款已记录", saved_document=True)
 
     def _selected_entry_id(self):
         table = (
@@ -900,8 +910,14 @@ class FinanceTab(QWidget):
             return
         QMessageBox.information(self, "导出成功", path)
 
-    def _changed(self, message):
+    def _changed(self, message, *, saved_document=False):
         QMessageBox.information(self, "成功", message)
+        if saved_document:
+            refresh_saved_document(self, self._refresh_related_views)
+        else:
+            self._refresh_related_views()
+
+    def _refresh_related_views(self):
         self.refresh()
         if self.refresh_related:
             self.refresh_related()

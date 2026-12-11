@@ -66,27 +66,7 @@ class LedgerPostingService:
         return account
 
     @classmethod
-    def post(
-        cls,
-        conn,
-        *,
-        entry_date: str,
-        event_type: str,
-        source_type: str,
-        source_id: str | int | None,
-        idempotency_key: str,
-        lines: Iterable[dict[str, Any]],
-        status: str = "normal",
-        reversal_of_id: int | None = None,
-        supersedes_id: int | None = None,
-        reason: str = "",
-        remark: str = "",
-    ) -> int:
-        normalized_date = cls.validate_date(entry_date)
-        existing = find_ledger_entry_by_key(conn, idempotency_key)
-        if existing:
-            return int(existing["id"])
-
+    def _prepare_lines(cls, conn, lines):
         prepared: list[dict[str, Any]] = []
         debit_total = 0
         credit_total = 0
@@ -108,14 +88,50 @@ class LedgerPostingService:
                 line["account_id"] = cls.account_id(conn, line.pop("account_code"))
             debit_total += debit
             credit_total += credit
-            prepared.append(line)
+            prepared.append(dict(
+                account_id=int(line["account_id"]),
+                debit_cents=debit,
+                credit_cents=credit,
+                customer_id=line.get("customer_id"),
+                supplier_id=line.get("supplier_id"),
+                quote_id=line.get("quote_id"),
+                batch_id=line.get("batch_id"),
+                category_id=line.get("category_id"),
+            ))
         if not prepared or debit_total != credit_total:
             raise DataConflictError(
                 f"账本分录不平衡：借方 {debit_total} 分，贷方 {credit_total} 分"
             )
+        return prepared
 
-        entry_id = insert_ledger_entry(
-            conn,
+    @classmethod
+    def post(
+        cls,
+        conn,
+        *,
+        entry_date: str,
+        event_type: str,
+        source_type: str,
+        source_id: str | int | None,
+        idempotency_key: str,
+        lines: Iterable[dict[str, Any]],
+        status: str = "normal",
+        reversal_of_id: int | None = None,
+        supersedes_id: int | None = None,
+        reason: str = "",
+        remark: str = "",
+    ) -> int:
+        existing = find_ledger_entry_by_key(conn, idempotency_key)
+        previous = list_ledger_lines(conn, existing["id"]) if existing else []
+        try:
+            normalized_date = cls.validate_date(entry_date)
+            prepared = cls._prepare_lines(conn, lines)
+        except (ValidationError, KeyError, TypeError, ValueError) as exc:
+            if existing:
+                raise DataConflictError("记账键已使用，本次凭证内容无效") from exc
+            raise
+
+        header = dict(
             entry_date=normalized_date,
             event_type=event_type,
             source_type=source_type,
@@ -127,19 +143,19 @@ class LedgerPostingService:
             reason=reason,
             remark=remark,
         )
-        for line in prepared:
-            insert_ledger_line(
-                conn,
-                entry_id=entry_id,
-                account_id=int(line["account_id"]),
-                debit_cents=int(line.get("debit_cents", 0)),
-                credit_cents=int(line.get("credit_cents", 0)),
-                customer_id=line.get("customer_id"),
-                supplier_id=line.get("supplier_id"),
-                quote_id=line.get("quote_id"),
-                batch_id=line.get("batch_id"),
-                category_id=line.get("category_id"),
+        if existing:
+            header_matches = all(existing[key] == value for key, value in header.items())
+            lines_match = len(previous) == len(prepared) and all(
+                all(old[key] == value for key, value in new.items())
+                for old, new in zip(previous, prepared)
             )
+            if not header_matches or not lines_match:
+                raise DataConflictError("记账键已使用，凭证内容与原记录不同")
+            return int(existing["id"])
+
+        entry_id = insert_ledger_entry(conn, **header)
+        for line in prepared:
+            insert_ledger_line(conn, entry_id=entry_id, **line)
         return entry_id
 
     @classmethod
@@ -159,10 +175,12 @@ class LedgerPostingService:
         original = get_ledger_entry(conn, entry_id)
         if not original:
             raise NotFoundError("账本记录不存在")
-        if original["status"] in ("reversed", "reversal"):
-            raise DataConflictError("该账本记录不能再次冲销")
-        if ledger_entry_has_reversal(conn, entry_id):
-            raise DataConflictError("该账本记录已经冲销")
+        existing = find_ledger_entry_by_key(conn, idempotency_key)
+        if not existing:
+            if original["status"] in ("reversed", "reversal"):
+                raise DataConflictError("该账本记录不能再次冲销")
+            if ledger_entry_has_reversal(conn, entry_id):
+                raise DataConflictError("该账本记录已经冲销")
         reversed_lines = []
         for line in list_ledger_lines(conn, entry_id):
             reversed_lines.append(
@@ -189,5 +207,6 @@ class LedgerPostingService:
             reversal_of_id=entry_id,
             reason=reason,
         )
-        set_ledger_entry_status(conn, entry_id, "reversed")
+        if not existing:
+            set_ledger_entry_status(conn, entry_id, "reversed")
         return reversal_id

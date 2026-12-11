@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from uuid import uuid4
-
 from src.models.connection import connect, transaction
 from src.models.inventory_repository import (
     apply_inventory_delta,
@@ -36,6 +34,7 @@ from src.models.repositories import (
     log_operation,
     sync_quote_payment_state,
 )
+from src.services.business_request import BusinessRequest, document_id
 from src.services.exceptions import (
     DataConflictError,
     InsufficientStockError,
@@ -159,6 +158,9 @@ class ReturnService:
         shipment_allocations = list_shipment_allocations(conn, quote_id=quote_id)
         if not shipment_allocations:
             raise DataConflictError("出库缺少批次分配，无法确定退货成本")
+        returnable_quantity = sum(row["returnable_quantity"] for row in shipment_allocations)
+        if quantity > returnable_quantity and any(row["resold_sn_list"] for row in shipment_allocations):
+            raise ValidationError("原出库中的设备已核实转卖，原单剩余可退数量不足。请按实际销售单退货", diagnostic_code="SN_INVALID")
         if restock_allocations is None:
             if len(shipment_allocations) != 1:
                 raise ValidationError("跨批次出库退货必须选择原出库批次和数量")
@@ -188,11 +190,15 @@ class ReturnService:
             if already_returned + item_quantity > original["quantity"]:
                 raise ValidationError("退回原批次的数量超过该批次净出库数量")
             item_sns = normalize_sn_list(item.get("sn_list", ""))
+            resold_sns = set(normalize_sn_list(original["resold_sn_list"]))
+            if resold_sns.intersection(item_sns) or item_quantity > original["returnable_quantity"]:
+                raise ValidationError("所选原出库分配含已核实转卖的设备，请按实际销售单退货", diagnostic_code="SN_INVALID")
             original_sn_list = normalize_sn_list(original.get("sn_list", ""))
             original_sns = set(original_sn_list)
             already_returned_sns = returned_sns_for_allocation(conn, allocation_id)
             if restock and original_sns and not item_sns:
-                available_sns = [sn for sn in original_sn_list if sn not in already_returned_sns]
+                unavailable_sns = already_returned_sns | resold_sns
+                available_sns = [sn for sn in original_sn_list if sn not in unavailable_sns]
                 if len(available_sns) == item_quantity:
                     item_sns = available_sns
                 else:
@@ -224,7 +230,7 @@ class ReturnService:
         return {
             "quote": quote, "snapshot": snapshot, "account": account, "selected": selected,
             "revenue_cents": revenue_cents, "cost_cents": cost_cents,
-            "returned_quantity": returned, "returnable_quantity": snapshot["quantity"] - returned,
+            "returned_quantity": returned, "returnable_quantity": returnable_quantity,
             "net_total_before_cents": net_total_before, "net_total_after_cents": net_total_after,
             "net_receivable_before_cents": max(net_total_before - quote["received_amount_cents"], 0),
             "net_receivable_after_cents": max(net_total_after - (quote["received_amount_cents"] - excess_allocated), 0),
@@ -253,11 +259,18 @@ class ReturnService:
         refund_account_id: int | None = None,
         cash_refund_cents: int = 0,
         restock_allocations: list[dict] | None = None,
+        operation_id: str | None = None,
     ) -> int:
         if not reason.strip():
             raise ValidationError("退货原因不能为空")
         with transaction(self.db_path) as conn:
             LedgerPostingService.require_enabled(conn, return_date)
+            request = BusinessRequest(conn, "sales_return", operation_id, quote_id=quote_id,
+                quantity=quantity, return_date=return_date, restock=restock, reason=reason,
+                refund_account_id=refund_account_id, cash_refund_cents=cash_refund_cents,
+                restock_allocations=restock_allocations)
+            if request.previous:
+                return request.previous["sales_return_id"]
             prepared = self._prepare_sale_return(
                 conn, quote_id, quantity=quantity, restock=restock,
                 refund_account_id=refund_account_id,
@@ -328,7 +341,7 @@ class ReturnService:
                         },
                     ]
                 )
-            token = uuid4().hex
+            token = document_id(operation_id)
             entry_id = LedgerPostingService.post(
                 conn,
                 entry_date=return_date,
@@ -409,6 +422,7 @@ class ReturnService:
                 reason=reason,
             )
             log_operation(conn, "销售退货", "sales_returns", return_id, reason)
+            request.save(sales_return_id=return_id)
             return return_id
 
     def return_purchase(
@@ -420,12 +434,18 @@ class ReturnService:
         reason: str,
         refund_account_id: int | None = None,
         cash_refund_cents: int = 0,
+        operation_id: str | None = None,
     ) -> int:
         self._validate_quantity(quantity)
         if not reason.strip():
             raise ValidationError("退货原因不能为空")
         with transaction(self.db_path) as conn:
             LedgerPostingService.require_enabled(conn, return_date)
+            request = BusinessRequest(conn, "purchase_return", operation_id, batch_id=batch_id,
+                quantity=quantity, return_date=return_date, reason=reason,
+                refund_account_id=refund_account_id, cash_refund_cents=cash_refund_cents)
+            if request.previous:
+                raise DataConflictError(f"此采购退货单已提交，原退货记录 #{request.previous['purchase_return_id']}")
             batch = get_active_entity(conn, "batches", batch_id)
             if not batch or batch["supplier_id"] is None:
                 raise NotFoundError("供应商采购批次不存在")
@@ -485,7 +505,7 @@ class ReturnService:
                         },
                     ]
                 )
-            token = uuid4().hex
+            token = document_id(operation_id)
             entry_id = LedgerPostingService.post(
                 conn,
                 entry_date=return_date,
@@ -541,4 +561,5 @@ class ReturnService:
                 reason=reason,
             )
             log_operation(conn, "采购退货", "purchase_returns", return_id, reason)
+            request.save(purchase_return_id=return_id)
             return return_id

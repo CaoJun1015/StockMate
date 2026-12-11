@@ -10,7 +10,10 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import Qt
 
+from uuid import uuid4
+
 from src import diagnostics
+from src.ui.document_submission import refresh_saved_document, submit_document
 from src.ui.diagnostic_dialog import tracked, refreshed, error_dialog
 from src.models.queries import (
     get_batch_detail,
@@ -228,8 +231,11 @@ class QuotePanel(QWidget):
             diagnostics.rejection("NO_SELECTION")
             QMessageBox.warning(self, "提示", "请先选择机型")
             return
+        request_key = uuid4().hex
+
         def submit(data):
-            self.inventory_service.receive_batch(
+            submit_document(self, self.inventory_service.receive_batch,
+                request_key=request_key,
                 product_id=self.current_product_id,
                 purchase_price_cents=yuan_to_cents(data["price"], strict=True),
                 quantity=data["quantity"], date=data["date"], remark=data["remark"],
@@ -241,7 +247,7 @@ class QuotePanel(QWidget):
 
         dlg = BatchDialog(self, db_path=self.inventory_service.db_path, submit=submit)
         if dlg.exec():
-            self.window().refresh_after_write()
+            refresh_saved_document(self, self.window().refresh_after_write)
 
     @tracked("purchase_return", query=False)
     def on_return_batch(self):
@@ -259,6 +265,7 @@ class QuotePanel(QWidget):
             remaining = int(remaining_item.text()) if remaining_item else 1
         except ValueError:
             remaining = 1
+        operation_id = uuid4().hex
         dialog = ReturnDialog(
             "采购退货",
             self,
@@ -269,9 +276,9 @@ class QuotePanel(QWidget):
             return
         data = dialog.get_data()
         try:
-            self.return_service.return_purchase(
+            submit_document(self, self.return_service.return_purchase,
                 batch_id,
-                quantity=data["quantity"],
+                operation_id=operation_id, quantity=data["quantity"],
                 return_date=data["date"],
                 reason=data["reason"],
                 refund_account_id=data["account_id"],
@@ -281,7 +288,7 @@ class QuotePanel(QWidget):
             error_dialog(self, "采购退货失败", str(exc), diagnostics.handled(exc))
             return
         QMessageBox.information(self, "成功", "采购退货已记录")
-        self.window().refresh_after_write()
+        refresh_saved_document(self, self.window().refresh_after_write)
 
     def on_delete_batch(self):
         row = self.batch_table.currentRow()

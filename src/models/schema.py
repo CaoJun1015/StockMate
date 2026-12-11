@@ -1,6 +1,32 @@
-"""Current (schema v7) SQLite schema."""
+"""Current SQLite schema."""
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 9
+
+BUSINESS_REQUEST_SCHEMA = """
+CREATE TABLE IF NOT EXISTS business_requests (
+    id INTEGER PRIMARY KEY,
+    operation TEXT NOT NULL,
+    request_key TEXT NOT NULL CHECK(length(trim(request_key)) > 0),
+    input_json TEXT NOT NULL CHECK(json_valid(input_json) AND json_type(input_json)='object'),
+    payment_id INTEGER UNIQUE REFERENCES payments(id),
+    batch_id INTEGER UNIQUE REFERENCES batches(id),
+    shipment_id INTEGER UNIQUE REFERENCES shipment_snapshots(id),
+    sales_return_id INTEGER UNIQUE REFERENCES sales_returns(id),
+    purchase_return_id INTEGER UNIQUE REFERENCES purchase_returns(id),
+    allocated_cents INTEGER CHECK(allocated_cents IS NULL OR (typeof(allocated_cents)='integer' AND allocated_cents>=0)),
+    warnings_json TEXT CHECK(warnings_json IS NULL OR (json_valid(warnings_json) AND json_type(warnings_json)='array')),
+    UNIQUE(operation, request_key),
+    CHECK((payment_id IS NOT NULL)+(batch_id IS NOT NULL)+(shipment_id IS NOT NULL)
+          +(sales_return_id IS NOT NULL)+(purchase_return_id IS NOT NULL)=1),
+    CHECK((operation IN ('customer_receipt','supplier_payment') AND payment_id IS NOT NULL)
+       OR (operation='batch_receipt' AND batch_id IS NOT NULL)
+       OR (operation='shipment' AND shipment_id IS NOT NULL)
+       OR (operation='sales_return' AND sales_return_id IS NOT NULL)
+       OR (operation='purchase_return' AND purchase_return_id IS NOT NULL)),
+    CHECK((operation='customer_receipt')=(allocated_cents IS NOT NULL)),
+    CHECK((operation='shipment')=(warnings_json IS NOT NULL))
+)
+"""
 
 CURRENT_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS products (
@@ -358,6 +384,20 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
     applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS sn_attribution_reviews (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sn TEXT NOT NULL,
+    product_id INTEGER NOT NULL REFERENCES products(id),
+    shipment_allocation_id INTEGER REFERENCES shipment_allocations(id),
+    attribution_kind TEXT NOT NULL CHECK (attribution_kind IN ('resale_chain','multi_model_reuse','legacy_split')),
+    releases_occupation INTEGER NOT NULL DEFAULT 0 CHECK (releases_occupation IN (0,1)),
+    basis TEXT NOT NULL,
+    impact_scope TEXT NOT NULL,
+    return_rule TEXT NOT NULL,
+    confirmed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(sn, product_id, shipment_allocation_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_products_series ON products(series);
 CREATE INDEX IF NOT EXISTS idx_quotes_date ON quotes(quote_date);
 CREATE INDEX IF NOT EXISTS idx_quotes_customer ON quotes(customer_id);
@@ -427,5 +467,5 @@ INSERT OR IGNORE INTO finance_categories(name,kind,affects_profit,is_system) VAL
     ('供应商返利','income',1,1),
     ('补贴','income',1,1),
     ('其他收入','income',1,1);
-"""
+""" + BUSINESS_REQUEST_SCHEMA + ";\n"
 

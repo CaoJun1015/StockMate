@@ -9,7 +9,7 @@ from pathlib import Path
 
 from src.diagnostics import phase
 from src.models.connection import BackupInfo, connect, create_backup
-from src.models.schema import CURRENT_SCHEMA_SQL, SCHEMA_VERSION
+from src.models.schema import BUSINESS_REQUEST_SCHEMA, CURRENT_SCHEMA_SQL, SCHEMA_VERSION
 
 
 class DatabaseMigrationError(RuntimeError):
@@ -626,6 +626,25 @@ def _verify_database(
     _verify_v6_schema(conn)
     if not _table_exists(conn, "payment_refund_allocations"):
         raise DatabaseMigrationError("schema v7 missing payment_refund_allocations")
+    request_columns = _columns(conn, "business_requests")
+    required = {"id", "operation", "request_key", "input_json", "payment_id",
+                "batch_id", "shipment_id", "sales_return_id", "purchase_return_id",
+                "allocated_cents", "warnings_json"}
+    if not required.issubset(request_columns):
+        raise DatabaseMigrationError("schema v8 请求表结构不完整", backup)
+    unique_keys = conn.execute("""
+        SELECT 1 FROM pragma_index_list('business_requests') i
+        WHERE i.[unique]=1 AND i.partial=0
+          AND (SELECT COUNT(*) FROM pragma_index_info(i.name))=2
+          AND EXISTS (SELECT 1 FROM pragma_index_info(i.name)
+                      WHERE seqno=0 AND name='operation')
+          AND EXISTS (SELECT 1 FROM pragma_index_info(i.name)
+                      WHERE seqno=1 AND name='request_key')
+    """).fetchone()
+    if not unique_keys:
+        raise DatabaseMigrationError("schema v8 请求键缺少唯一约束", backup)
+    if not _table_exists(conn, "sn_attribution_reviews"):
+        raise DatabaseMigrationError("schema v9 缺少 sn_attribution_reviews 表", backup)
     check = conn.execute("PRAGMA integrity_check").fetchone()[0]
     if check != "ok":
         raise DatabaseMigrationError(f"迁移后完整性检查失败: {check}", backup)
@@ -769,7 +788,7 @@ def migrate_database(db_path: str | Path) -> BackupInfo | None:
             _execute_current_schema(conn)
             conn.execute(
                 "INSERT OR REPLACE INTO schema_migrations(version, name) VALUES (?,?)",
-                (SCHEMA_VERSION, "fresh_schema_v7"),
+                (SCHEMA_VERSION, f"fresh_schema_v{SCHEMA_VERSION}"),
             )
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
             _verify_database(conn, None)
@@ -840,6 +859,32 @@ def migrate_database(db_path: str | Path) -> BackupInfo | None:
                 conn.execute(
                     "INSERT OR REPLACE INTO schema_migrations(version,name) VALUES (7,?)",
                     ("payment_refund_allocations",),
+                )
+            if version < 8:
+                conn.execute(BUSINESS_REQUEST_SCHEMA)
+                conn.execute(
+                    "INSERT INTO schema_migrations(version,name) VALUES (8,?)",
+                    ("business_request_replay",),
+                )
+            if version < 9:
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS sn_attribution_reviews ("
+                    " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                    " sn TEXT NOT NULL,"
+                    " product_id INTEGER NOT NULL REFERENCES products(id),"
+                    " shipment_allocation_id INTEGER REFERENCES shipment_allocations(id),"
+                    " attribution_kind TEXT NOT NULL CHECK (attribution_kind IN ('resale_chain','multi_model_reuse','legacy_split')),"
+                    " releases_occupation INTEGER NOT NULL DEFAULT 0 CHECK (releases_occupation IN (0,1)),"
+                    " basis TEXT NOT NULL,"
+                    " impact_scope TEXT NOT NULL,"
+                    " return_rule TEXT NOT NULL,"
+                    " confirmed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,"
+                    " UNIQUE(sn, product_id, shipment_allocation_id)"
+                    ")"
+                )
+                conn.execute(
+                    "INSERT INTO schema_migrations(version,name) VALUES (9,?)",
+                    ("sn_attribution_reviews",),
                 )
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
             after = _migration_snapshot(conn)

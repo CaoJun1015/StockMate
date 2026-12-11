@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import QMessageBox
 from schema4_fixture import create_schema4_fixture
 
 from src.models.connection import DatabaseRestoreError, database_version_and_integrity, file_sha256
+from src.models.schema import SCHEMA_VERSION
 from src.services.database_service import initialize_database, prepare_database_restore, create_trial_database
 from src.ui import startup_source
 
@@ -61,7 +62,7 @@ class Schema4TrialTests(unittest.TestCase):
         return old
 
     def assert_migrated_copy(self, source):
-        self.assertEqual(database_version_and_integrity(self.target), (7, "ok"))
+        self.assertEqual(database_version_and_integrity(self.target), (SCHEMA_VERSION, "ok"))
         with closing(sqlite3.connect(source)) as old, closing(sqlite3.connect(self.target)) as new:
             for table in ("products", "batches", "quotes", "shipment_snapshots", "sales_returns",
                           "ledger_entries", "ledger_lines"):
@@ -129,7 +130,7 @@ class Schema4TrialTests(unittest.TestCase):
             self.assertTrue(startup_source.select_source())
             pick.assert_not_called()
         self.assertTrue(initialize_database(self.target)[0])
-        self.assertEqual(database_version_and_integrity(self.target), (7, "ok"))
+        self.assertEqual(database_version_and_integrity(self.target), (SCHEMA_VERSION, "ok"))
         self.assertIn("机型 1 / 批次 1 / 报价 1", startup_source.database_source_summary(self.target))
         self.assert_migrated_copy(self.source)
         self.assertEqual(file_sha256(self.source), before)
@@ -162,7 +163,7 @@ class Schema4TrialTests(unittest.TestCase):
             trial.execute("INSERT INTO products(series) VALUES ('仅试用')")
             trial.commit()
             self.assertEqual(old.execute("SELECT COUNT(*) FROM products").fetchone()[0], 1)
-        self.assertEqual(database_version_and_integrity(self.target), (7, "ok"))
+        self.assertEqual(database_version_and_integrity(self.target), (SCHEMA_VERSION, "ok"))
         self.assertEqual(database_version_and_integrity(self.source), (4, "ok"))
         self.assertEqual(file_sha256(self.source), before)
 

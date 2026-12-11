@@ -166,6 +166,11 @@ class ReconciliationService:
                     "核对退货释放的收款来源，再按净应收重建分配",
                 )
             )
+        for row in snapshot["business_requests"]:
+            issues.append(ReconciliationIssue(
+                "BUSINESS_REQUEST", f"请求记录 #{row['id']} 与原业务记录不一致",
+                "business_requests", row["id"],
+            ))
         for row in snapshot["payment_owners"]:
             issues.append(
                 ReconciliationIssue(

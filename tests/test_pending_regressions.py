@@ -1,0 +1,764 @@
+"""回归测试：补测多批次出库、出库 SN/分配校验、退货退款上限、账本幂等、
+迁移/对账/恢复闭环（仅只读验证，不动 live 库）。
+
+所有用例在临时目录建独立数据库副本，通过显式 db_path 传入服务，
+不依赖 DIAOHUO_DATA_DIR，绝不触碰 live diaohuo.db。
+
+请求级幂等和凭证内容校验通过独立事务重放验证。
+"""
+import os
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+
+import sqlite3
+import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from src.models.connection import (
+    connect, transaction, create_backup, file_sha256, DatabaseRestoreError,
+)
+from src.models.migrations import migrate_database, DatabaseMigrationError
+from src.models.queries import export_backup_data, list_shipment_allocations
+from src.services.database_service import (
+    initialize_database, prepare_database_restore, apply_database_restore, restore_database,
+)
+from src.services.exceptions import (
+    DataConflictError, InsufficientStockError, NotFoundError, ServiceError, ValidationError,
+)
+from src.services.finance_service import FinanceService
+from src.services.inventory_service import InventoryService
+from src.services.ledger_posting_service import LedgerPostingService
+from src.services.order_service import OrderService
+from src.services.party_service import CustomerService, SupplierService
+from src.services.payment_service import PaymentService
+from src.services.product_service import ProductService
+from src.services.return_service import ReturnService
+from src.utils.json_export import export_all_to_json
+
+
+class _Base(unittest.TestCase):
+    day = '2026-12-06'
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(dir='.')
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.db = self.root / 'test.db'
+        migrate_database(self.db)
+        self.account, = FinanceService(self.db).initialize_finance(
+            self.day, [dict(name='现金', opening_balance_cents=10000000)]
+        )
+        self.product = ProductService(self.db).create(series='测试机型')
+        self.customer = CustomerService(self.db).create(name='客户')
+        self.stock = InventoryService(self.db)
+        self.order = OrderService(self.db)
+        self.payments = PaymentService(self.db)
+        self.returns = ReturnService(self.db)
+        self.parties = SupplierService(self.db)
+
+    def _count(self, table):
+        conn = connect(self.db, read_only=True)
+        try:
+            return conn.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
+        finally:
+            conn.close()
+
+    def _batch_remaining(self, batch_id):
+        conn = connect(self.db, read_only=True)
+        try:
+            return conn.execute(
+                'SELECT remaining FROM batches WHERE id=?', (batch_id,)
+            ).fetchone()[0]
+        finally:
+            conn.close()
+
+    def _quote_status(self, quote_id):
+        conn = connect(self.db, read_only=True)
+        try:
+            return conn.execute(
+                'SELECT status FROM quotes WHERE id=?', (quote_id,)
+            ).fetchone()[0]
+        finally:
+            conn.close()
+
+    def _supplier_balance(self, supplier_id):
+        conn = connect(self.db, read_only=True)
+        try:
+            return conn.execute(
+                'SELECT balance_cents FROM suppliers WHERE id=?', (supplier_id,)
+            ).fetchone()[0]
+        finally:
+            conn.close()
+
+    def _has_product(self, db, series):
+        conn = connect(db, read_only=True)
+        try:
+            return conn.execute(
+                'SELECT 1 FROM products WHERE series=? AND deleted_at IS NULL', (series,)
+            ).fetchone() is not None
+        finally:
+            conn.close()
+
+
+class ShipmentRegressionTests(_Base):
+    def test_multi_batch_shipment_insufficient_rolls_back_then_succeeds(self):
+        """前置：两批次 100×10 与 120×10；报价数量 12。
+        操作：先给批次1 分配 12（超其 10）→ 库存不足回滚；
+        断言：抛 InsufficientStockError 且库存/快照/分配/账本/状态全不变；
+        再补足 10+2 成功，断言成本 10×100+2×120、快照 unit_cost_cents 为 None。
+        回滚点：每次 ship_quote 都在 transaction 内，失败即回滚。"""
+        b1 = self.stock.receive_batch(
+            product_id=self.product, purchase_price_cents=100, quantity=10,
+            date=self.day, settlement_mode='paid', account_id=self.account)
+        b2 = self.stock.receive_batch(
+            product_id=self.product, purchase_price_cents=120, quantity=10,
+            date=self.day, settlement_mode='paid', account_id=self.account)
+        quote = self.order.create_quote(
+            batch_id=b1, customer_id=self.customer, quote_price_cents=500,
+            quote_quantity=12, quote_date=self.day)
+
+        before = dict(
+            b1=self._batch_remaining(b1), b2=self._batch_remaining(b2),
+            snapshots=self._count('shipment_snapshots'),
+            allocations=self._count('shipment_allocations'),
+            entries=self._count('ledger_entries'),
+            movements=self._count('inventory_movements'),
+            status=self._quote_status(quote),
+        )
+
+        with self.assertRaises(InsufficientStockError):
+            self.stock.ship_quote(quote, shipped_date=self.day, allocations=[
+                dict(batch_id=b1, quantity=12)])
+
+        self.assertEqual(self._batch_remaining(b1), before['b1'])
+        self.assertEqual(self._batch_remaining(b2), before['b2'])
+        self.assertEqual(self._count('shipment_snapshots'), before['snapshots'])
+        self.assertEqual(self._count('shipment_allocations'), before['allocations'])
+        self.assertEqual(self._count('ledger_entries'), before['entries'])
+        self.assertEqual(self._count('inventory_movements'), before['movements'])
+        self.assertEqual(self._quote_status(quote), before['status'])
+
+        self.stock.ship_quote(quote, shipped_date=self.day, allocations=[
+            dict(batch_id=b1, quantity=10), dict(batch_id=b2, quantity=2)])
+
+        conn = connect(self.db, read_only=True)
+        try:
+            snap = conn.execute(
+                'SELECT cost_cents, unit_cost_cents FROM shipment_snapshots WHERE quote_id=?',
+                (quote,),
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(snap['cost_cents'], 10 * 100 + 2 * 120)
+        self.assertIsNone(snap['unit_cost_cents'])
+
+
+class ShipmentSnValidationTests(_Base):
+    def _receive(self, *, quantity, sn_list='', product_id=None):
+        return self.stock.receive_batch(
+            product_id=product_id or self.product, purchase_price_cents=100,
+            quantity=quantity, date=self.day, settlement_mode='paid',
+            account_id=self.account, sn_list=sn_list)
+
+    def test_duplicate_sn_rejected(self):
+        batch = self._receive(quantity=2, sn_list='')
+        quote = self.order.create_quote(
+            batch_id=batch, customer_id=self.customer, quote_price_cents=500,
+            quote_quantity=2, quote_date=self.day)
+        with self.assertRaises(ValidationError) as cm:
+            self.stock.ship_quote(quote, shipped_date=self.day, allocations=[
+                dict(batch_id=batch, quantity=2, sn_list='A,A')])
+        self.assertEqual(cm.exception.diagnostic_code, 'SN_INVALID')
+        self.assertEqual(self._count('shipment_snapshots'), 0)
+
+    def test_already_shipped_sn_rejected(self):
+        b1 = self._receive(quantity=1, sn_list='SERIAL1')
+        b2 = self._receive(quantity=1, sn_list='SERIAL2')
+        q1 = self.order.create_quote(
+            batch_id=b1, customer_id=self.customer, quote_price_cents=500,
+            quote_quantity=1, quote_date=self.day)
+        self.stock.ship_quote(q1, shipped_date=self.day, allocations=[
+            dict(batch_id=b1, quantity=1, sn_list='SERIAL1')])
+        q2 = self.order.create_quote(
+            batch_id=b2, customer_id=self.customer, quote_price_cents=500,
+            quote_quantity=1, quote_date=self.day)
+        with self.assertRaises(ValidationError) as cm:
+            self.stock.ship_quote(q2, shipped_date=self.day, allocations=[
+                dict(batch_id=b2, quantity=1, sn_list='SERIAL1')])
+        self.assertEqual(cm.exception.diagnostic_code, 'SN_INVALID')
+        self.assertEqual(self._count('shipment_snapshots'), 1)
+
+    def test_cross_product_rejected(self):
+        p2 = ProductService(self.db).create(series='另一机型')
+        b1 = self._receive(quantity=1)
+        b2 = self._receive(quantity=1, product_id=p2)
+        quote = self.order.create_quote(
+            batch_id=b1, customer_id=self.customer, quote_price_cents=500,
+            quote_quantity=1, quote_date=self.day)
+        with self.assertRaises(ValidationError):
+            self.stock.ship_quote(quote, shipped_date=self.day, allocations=[
+                dict(batch_id=b2, quantity=1)])
+
+    def test_allocation_sum_mismatch_rejected(self):
+        batch = self._receive(quantity=5)
+        quote = self.order.create_quote(
+            batch_id=batch, customer_id=self.customer, quote_price_cents=500,
+            quote_quantity=2, quote_date=self.day)
+        with self.assertRaises(ValidationError):
+            self.stock.ship_quote(quote, shipped_date=self.day, allocations=[
+                dict(batch_id=batch, quantity=1)])
+
+    def test_unknown_sn_incomplete_warns_complete_rejects(self):
+        inc = self._receive(quantity=2, sn_list='')
+        q1 = self.order.create_quote(
+            batch_id=inc, customer_id=self.customer, quote_price_cents=500,
+            quote_quantity=1, quote_date=self.day)
+        result = self.stock.ship_quote(q1, shipped_date=self.day, allocations=[
+            dict(batch_id=inc, quantity=1, sn_list='UNKNOWN1')])
+        self.assertIn('UNKNOWN1', result['sn_compatibility_warnings'])
+        comp = self._receive(quantity=2, sn_list='A,B')
+        q2 = self.order.create_quote(
+            batch_id=comp, customer_id=self.customer, quote_price_cents=500,
+            quote_quantity=1, quote_date=self.day)
+        with self.assertRaises(ValidationError):
+            self.stock.ship_quote(q2, shipped_date=self.day, allocations=[
+                dict(batch_id=comp, quantity=1, sn_list='UNKNOWN2')])
+
+
+class SaleReturnRegressionTests(_Base):
+    def test_resold_sn_stays_returnable_only_on_later_shipment(self):
+        first_batch = self.stock.receive_batch(
+            product_id=self.product, purchase_price_cents=100, quantity=2,
+            date=self.day, settlement_mode='paid', account_id=self.account,
+            sn_list='RESOLD,OTHER')
+        first_sale = self.order.create_quote(
+            batch_id=first_batch, customer_id=self.customer, quote_price_cents=500,
+            quote_quantity=2, quote_date=self.day)
+        self.stock.ship_quote(first_sale, shipped_date=self.day, sn_list='RESOLD,OTHER')
+        first_allocation, = list_shipment_allocations(first_sale, self.db)
+        with transaction(self.db) as conn:
+            conn.execute(
+                "INSERT INTO sn_attribution_reviews "
+                "(sn, product_id, shipment_allocation_id, attribution_kind, releases_occupation, "
+                "basis, impact_scope, return_rule) VALUES (?, ?, ?, 'resale_chain', 1, ?, ?, ?)",
+                ('RESOLD', self.product, first_allocation['id'], '核实转卖', '原分配', '实际销售单退货'),
+            )
+        later_batch = self.stock.receive_batch(
+            product_id=self.product, purchase_price_cents=100, quantity=1,
+            date=self.day, settlement_mode='paid', account_id=self.account, sn_list='RESOLD')
+        later_sale = self.order.create_quote(
+            batch_id=later_batch, customer_id=self.customer, quote_price_cents=500,
+            quote_quantity=1, quote_date=self.day)
+        self.stock.ship_quote(later_sale, shipped_date=self.day, sn_list='RESOLD')
+        explicit_resold = [dict(shipment_allocation_id=first_allocation['id'], quantity=1, sn_list='RESOLD')]
+        before = export_backup_data(self.db)
+        for restock, quantity, allocations in ((True, 1, explicit_resold), (False, 1, explicit_resold), (True, 2, None)):
+            with self.subTest(restock=restock, quantity=quantity):
+                args = dict(quantity=quantity, restock=restock, refund_account_id=None,
+                            cash_refund_cents=0, restock_allocations=allocations)
+                with self.assertRaisesRegex(ValidationError, '已核实转卖'):
+                    self.returns.preview_sale_return(first_sale, **args)
+                with self.assertRaisesRegex(ValidationError, '已核实转卖'):
+                    self.returns.return_sale(first_sale, return_date=self.day, reason='测试', **args)
+        self.assertEqual(export_backup_data(self.db), before)
+
+        allowed = [dict(shipment_allocation_id=first_allocation['id'], quantity=1, sn_list='OTHER')]
+        self.returns.return_sale(first_sale, quantity=1, return_date=self.day,
+                                 restock=True, reason='退还未转卖的设备', restock_allocations=allowed)
+        with self.assertRaisesRegex(ValidationError, '已核实转卖'):
+            self.returns.return_sale(first_sale, quantity=1, return_date=self.day,
+                                     restock=True, reason='留空 SN 也禁止退回已转卖设备')
+        self.returns.return_sale(later_sale, quantity=1, return_date=self.day,
+                                 restock=True, reason='从实际销售单退还')
+        self.assertEqual(self._batch_remaining(first_batch), 1)
+        self.assertEqual(self._batch_remaining(later_batch), 1)
+
+    def _ship_two(self, price=5000):
+        batch = self.stock.receive_batch(
+            product_id=self.product, purchase_price_cents=100, quantity=2,
+            date=self.day, settlement_mode='paid', account_id=self.account)
+        quote = self.order.create_quote(
+            batch_id=batch, customer_id=self.customer, quote_price_cents=price,
+            quote_quantity=2, quote_date=self.day)
+        self.stock.ship_quote(quote, shipped_date=self.day)
+        return quote, batch
+
+    def test_refund_cap_and_debt_first(self):
+        """前置：订单 10000（5000×2）、已收 6000。退 5000 先抵欠款 4000，退款上限 1000。
+        操作/断言：预览确认 refund_limit=1000、release=1000、现金 600 留存 400；
+        现金 1001 被拒；现金 600 成功并回库 1 台。
+        回滚点：超限退款在 return_sale 事务内回滚。"""
+        quote, batch = self._ship_two(5000)
+        self.payments.receive_customer_payment(
+            self.customer, 6000, self.day, account_id=self.account)
+
+        preview = self.returns.preview_sale_return(
+            quote, quantity=1, restock=True, refund_account_id=self.account,
+            cash_refund_cents=600, restock_allocations=None)
+        self.assertEqual(preview['refund_limit_cents'], 1000)
+        self.assertEqual(preview['released_balance_cents'], 1000)
+        self.assertEqual(preview['retained_balance_cents'], 400)
+
+        with self.assertRaises(ValidationError):
+            self.returns.return_sale(
+                quote, quantity=1, return_date='2026-12-07', restock=True,
+                reason='超限退款', refund_account_id=self.account, cash_refund_cents=1001)
+
+        self.returns.return_sale(
+            quote, quantity=1, return_date='2026-12-07', restock=True,
+            reason='正常退款', refund_account_id=self.account, cash_refund_cents=600)
+        self.assertEqual(self._batch_remaining(batch), 1)
+
+    def test_sale_return_over_quantity_rejected(self):
+        quote, _ = self._ship_two(5000)
+        self.payments.receive_customer_payment(
+            self.customer, 6000, self.day, account_id=self.account)
+        self.returns.return_sale(
+            quote, quantity=1, return_date='2026-12-07', restock=True, reason='第一次')
+        with self.assertRaises(ValidationError):
+            self.returns.return_sale(
+                quote, quantity=2, return_date='2026-12-07', restock=True, reason='超量')
+
+    def test_sale_return_no_restock_keeps_inventory(self):
+        quote, batch = self._ship_two(5000)
+        self.payments.receive_customer_payment(
+            self.customer, 6000, self.day, account_id=self.account)
+        remaining = self._batch_remaining(batch)
+        self.returns.return_sale(
+            quote, quantity=1, return_date='2026-12-07', restock=False, reason='不回库')
+        self.assertEqual(self._batch_remaining(batch), remaining)
+
+
+class PurchaseReturnRegressionTests(_Base):
+    def _supplier(self, name='供应商'):
+        return self.parties.create(name=name)
+
+    def _credit_batch(self, supplier_id, quantity=5, price=1000):
+        return self.stock.receive_batch(
+            product_id=self.product, purchase_price_cents=price, quantity=quantity,
+            date=self.day, supplier_id=supplier_id, settlement_mode='credit')
+
+    def test_no_supplier_rejected(self):
+        batch = self.stock.receive_batch(
+            product_id=self.product, purchase_price_cents=1000, quantity=1,
+            date=self.day, settlement_mode='paid', account_id=self.account)
+        with self.assertRaises(NotFoundError):
+            self.returns.return_purchase(
+                batch, quantity=1, return_date='2026-12-07', reason='无供应商')
+
+    def test_quantity_over_remaining_rejected(self):
+        supplier = self._supplier()
+        batch = self._credit_batch(supplier, quantity=1)
+        with self.assertRaises(InsufficientStockError):
+            self.returns.return_purchase(
+                batch, quantity=2, return_date='2026-12-07', reason='超库存')
+
+    def test_cash_refund_over_allocated_rejected(self):
+        supplier = self._supplier()
+        batch = self._credit_batch(supplier, quantity=5, price=1000)
+        self.payments.record_supplier_payment(supplier, 500, self.day, account_id=self.account)
+        with self.assertRaises(ValidationError):
+            self.returns.return_purchase(
+                batch, quantity=1, return_date='2026-12-07', reason='退款超分配',
+                refund_account_id=self.account, cash_refund_cents=501)
+
+    def test_normal_purchase_return(self):
+        supplier = self._supplier()
+        batch = self._credit_batch(supplier, quantity=5, price=1000)
+        self.payments.record_supplier_payment(supplier, 2000, self.day, account_id=self.account)
+        self.returns.return_purchase(
+            batch, quantity=1, return_date='2026-12-07', reason='正常退货')
+        self.assertEqual(self._batch_remaining(batch), 4)
+        self.assertEqual(self._supplier_balance(supplier), 2000)
+        conn = connect(self.db, read_only=True)
+        try:
+            pr_count = conn.execute(
+                'SELECT COUNT(*) FROM purchase_returns WHERE batch_id=?', (batch,)
+            ).fetchone()[0]
+            mv = conn.execute(
+                "SELECT quantity_delta FROM inventory_movements "
+                "WHERE batch_id=? AND movement_type='purchase_return'", (batch,)
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(pr_count, 1)
+        self.assertEqual(mv['quantity_delta'], -1)
+
+    def test_second_purchase_return_same_quantity_anchor(self):
+        """即使库存和可退款分配充足，重提原采购退货单也必须拒绝。"""
+        supplier = self._supplier()
+        batch = self._credit_batch(supplier, quantity=5, price=1000)
+        self.payments.record_supplier_payment(supplier, 5000, self.day, account_id=self.account)
+        args = dict(quantity=1, return_date='2026-12-07', reason='退货',
+                    refund_account_id=self.account, cash_refund_cents=1000)
+        first = self.returns.return_purchase(batch, operation_id="return-1", **args)
+        before = export_backup_data(self.db)
+        with self.assertRaises(DataConflictError):
+            ReturnService(self.db).return_purchase(batch, operation_id="return-1", **args)
+        self.assertEqual(before, export_backup_data(self.db))
+        self.assertNotEqual(first, self.returns.return_purchase(batch, operation_id="return-2", **args))
+
+
+class RequestReplayTests(_Base):
+    def _submit(self, method, *args, **kwargs):
+        return method(*args, request_key="retry-01", **kwargs)
+
+    def _assert_replay(self, first, method, *args, **kwargs):
+        before = export_backup_data(self.db)
+        self.assertEqual(first, self._submit(method, *args, **kwargs))
+        self.assertEqual(before, export_backup_data(self.db))
+
+    def test_customer_receipt_replays_original_result(self):
+        args = (self.customer, 100, self.day)
+        first = self._submit(self.payments.receive_customer_payment, *args, account_id=self.account)
+        batch = self.stock.receive_batch(product_id=self.product, purchase_price_cents=50,
+            quantity=1, date=self.day, settlement_mode="paid", account_id=self.account)
+        quote = self.order.create_quote(batch_id=batch, customer_id=self.customer,
+            quote_price_cents=100, quote_quantity=1, quote_date=self.day)
+        self.stock.ship_quote(quote, shipped_date=self.day)
+        self._assert_replay(first, PaymentService(self.db).receive_customer_payment,
+                            *args, account_id=self.account)
+
+    def test_supplier_payment_posts_once(self):
+        supplier = self.parties.create(name="供货方")
+        args = (supplier, 100, self.day)
+        first = self._submit(self.payments.record_supplier_payment, *args, account_id=self.account)
+        self._assert_replay(first, PaymentService(self.db).record_supplier_payment,
+                            *args, account_id=self.account)
+
+    def test_paid_batch_receives_and_pays_once(self):
+        args = dict(product_id=self.product, purchase_price_cents=100, quantity=2,
+                    date=self.day, supplier_name="供货方", settlement_mode="paid", account_id=self.account)
+        first = self._submit(self.stock.receive_batch, **args)
+        self._assert_replay(first, InventoryService(self.db).receive_batch, **args)
+
+    def test_shipment_replays_original_warnings(self):
+        batch = self.stock.receive_batch(product_id=self.product, purchase_price_cents=50,
+            quantity=1, date=self.day, settlement_mode="paid", account_id=self.account)
+        quote = self.order.create_quote(batch_id=batch, customer_id=self.customer,
+            quote_price_cents=100, quote_quantity=1, quote_date=self.day)
+        args = dict(shipped_date=self.day, sn_list="unknown")
+        first = self._submit(self.stock.ship_quote, quote, **args)
+        self.assertTrue(first["sn_compatibility_warnings"])
+        self._assert_replay(first, InventoryService(self.db).ship_quote, quote, **args)
+
+    def test_four_request_types_reject_changed_content(self):
+        supplier = self.parties.create(name="供货方")
+        batch_args = dict(product_id=self.product, purchase_price_cents=50, quantity=2,
+                          date=self.day, supplier_id=supplier, request_key="batch")
+        batch = self.stock.receive_batch(**batch_args)
+        quote = self.order.create_quote(batch_id=batch, customer_id=self.customer,
+            quote_price_cents=100, quote_quantity=1, quote_date=self.day)
+        scenarios = [
+            (self.payments.receive_customer_payment,
+             dict(customer_id=self.customer, amount_cents=100, pay_date=self.day,
+                  account_id=self.account, request_key="receive"), dict(amount_cents=200)),
+            (self.payments.record_supplier_payment,
+             dict(supplier_id=supplier, amount_cents=100, pay_date=self.day,
+                  account_id=self.account, request_key="pay"), dict(remark="改备注")),
+            (self.stock.receive_batch, batch_args, dict(quantity=3)),
+            (self.stock.ship_quote, dict(quote_id=quote, request_key="ship"), dict(sn_list="OTHER")),
+        ]
+        for submit, args, change in scenarios:
+            with self.subTest(operation=submit.__name__):
+                submit(**args)
+                before = export_backup_data(self.db)
+                with self.assertRaises(DataConflictError):
+                    submit(**(args | change))
+                self.assertEqual(before, export_backup_data(self.db))
+
+    def test_failed_receipt_then_two_concurrent_retries(self):
+        args = dict(product_id=self.product, purchase_price_cents=50, quantity=2, date=self.day,
+                    settlement_mode="paid", supplier_name="供货方", account_id=self.account,
+                    request_key="receipt")
+        before = export_backup_data(self.db)
+        with patch("src.services.business_request.insert_business_request", side_effect=RuntimeError):
+            with self.assertRaises(RuntimeError):
+                self.stock.receive_batch(**args)
+        self.assertEqual(before, export_backup_data(self.db))
+        ready = Barrier(2)
+        def submit():
+            ready.wait(timeout=5)
+            return InventoryService(self.db).receive_batch(**args)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            calls = [pool.submit(submit) for _ in range(2)]
+            ids = [call.result(timeout=10) for call in calls]
+        self.assertEqual(ids[0], ids[1])
+        for table in ("batches", "payments", "inventory_movements", "business_requests"):
+            self.assertEqual(self._count(table), len(before[table]) + 1)
+
+    def test_sqlite_and_json_restore_preserve_replay(self):
+        args = dict(customer_id=self.customer, amount_cents=200, pay_date=self.day,
+                    account_id=self.account, request_key="before-backup")
+        original = self.payments.receive_customer_payment(**args)
+        with patch.object(tempfile, "tempdir", str(self.root)):
+            sql = create_backup(self.db, retain=False)
+            document = self.root / "backup.json"
+            export_all_to_json(document, self.db)
+            for source, fmt in ((sql.path, "sqlite"), (document, "json")):
+                target = self.root / fmt / "restored.db"
+                restore_database(source, target, backup_format=fmt)
+                before = export_backup_data(target)
+                self.assertEqual(original, PaymentService(target).receive_customer_payment(**args))
+                self.assertEqual(before, export_backup_data(target))
+            data = json.loads(document.read_text(encoding="utf-8"))
+            # A schema-7 document legitimately has no request identities.
+            data["schema_version"] = 7
+            del data["data"]["business_requests"]
+            document.write_text(json.dumps(data), encoding="utf-8")
+            legacy = self.root / "legacy.db"
+            restore_database(document, legacy, backup_format="json")
+            restored = export_backup_data(legacy)
+            self.assertEqual(restored["business_requests"], [])
+            self.assertEqual(restored["payments"], data["data"]["payments"])
+
+    def test_invalid_original_receipt_blocks_json_restore(self):
+        self.payments.receive_customer_payment(self.customer, 100, self.day,
+            account_id=self.account, request_key="receipt")
+        document = self.root / "bad.json"
+        export_all_to_json(document, self.db)
+        data = json.loads(document.read_text(encoding="utf-8"))
+        data["data"]["business_requests"][0]["allocated_cents"] = 101
+        document.write_text(json.dumps(data), encoding="utf-8")
+        before = export_backup_data(self.db)
+        with self.assertRaisesRegex(DatabaseRestoreError, "BUSINESS_REQUEST"):
+            restore_database(document, self.db, backup_format="json")
+        self.assertEqual(before, export_backup_data(self.db))
+
+    def test_manual_documents_and_balance_check(self):
+        finance = FinanceService(self.db)
+        other = finance.create_account("资金二")
+        with transaction(self.db) as conn:
+            categories = dict(conn.execute(
+                "SELECT kind,MIN(id) FROM finance_categories GROUP BY kind").fetchall())
+        base = dict(account_id=self.account, amount_cents=100, entry_date=self.day)
+        for submit, args, change in (
+            (finance.record_income, base | dict(category_id=categories["income"]), dict(remark="不同")),
+            (finance.record_expense, base | dict(category_id=categories["expense"]), dict(amount_cents=200)),
+            (finance.transfer, dict(from_account_id=self.account, to_account_id=other,
+                amount_cents=100, entry_date=self.day), dict(amount_cents=200)),
+            (finance.adjust_account, dict(account_id=self.account, delta_cents=100,
+                reason="调整", entry_date=self.day), dict(delta_cents=-100)),
+        ):
+            with self.subTest(operation=submit.__name__):
+                first = submit(**args, operation_id="one")
+                before = export_backup_data(self.db)
+                self.assertEqual(first, submit(**args, operation_id="one"))
+                with self.assertRaises(DataConflictError):
+                    submit(**(args | change), operation_id="one")
+                self.assertEqual(before, export_backup_data(self.db))
+                self.assertNotEqual(first, submit(**args, operation_id="two"))
+        check = dict(account_id=other, actual_balance_cents=500, entry_date=self.day, reason="实盘")
+        self.assertIsNotNone(finance.reconcile_account(**check))
+        self.assertIsNone(finance.reconcile_account(**check))
+        # A historical replay still has its original result after an account is disabled.
+        adjustment = dict(account_id=other, delta_cents=10, reason="测试",
+                          entry_date=self.day, operation_id="historical")
+        entry = finance.adjust_account(**adjustment)
+        finance.update_account(other, name="资金二", is_active=False)
+        before = export_backup_data(self.db)
+        self.assertEqual(entry, finance.adjust_account(**adjustment))
+        self.assertEqual(before, export_backup_data(self.db))
+
+    def test_submission_retry_uses_same_key_and_only_refreshes_after_save(self):
+        from PyQt6.QtWidgets import QMessageBox
+        from src.ui.document_submission import submit_document, refresh_saved_document
+        first_attempt = True
+        def receive(**args):
+            nonlocal first_attempt
+            result = self.payments.receive_customer_payment(**args)
+            if first_attempt:
+                first_attempt = False
+                raise OSError("simulated lost result")
+            return result
+        calls = []
+        def refresh():
+            calls.append(None)
+            if len(calls) == 1:
+                raise RuntimeError("simulated refresh failure")
+        with patch.object(QMessageBox, "warning", return_value=QMessageBox.StandardButton.Retry):
+            receipt = submit_document(None, receive, customer_id=self.customer,
+                amount_cents=200, pay_date=self.day, account_id=self.account, request_key="form")
+            refresh_saved_document(None, refresh)
+        self.assertEqual(receipt.unapplied_cents, 200)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(self._count("payments"), 1)
+
+
+class LedgerIdempotencyTests(_Base):
+    def _post(self, conn, key, amount):
+        return LedgerPostingService.post(
+            conn, entry_date=self.day, event_type='manual_income',
+            source_type='manual', source_id='sid', idempotency_key=key,
+            lines=[
+                {'account_id': self.account, 'debit_cents': amount},
+                {'account_code': 'OWNER_EQUITY', 'credit_cents': amount},
+            ],
+        )
+
+    def test_same_key_same_content_returns_same_id(self):
+        with transaction(self.db) as conn:
+            first = self._post(conn, 'key:same', 100)
+            second = self._post(conn, 'key:same', 100)
+        self.assertEqual(first, second)
+        conn = connect(self.db, read_only=True)
+        try:
+            count = conn.execute(
+                "SELECT COUNT(*) FROM ledger_entries WHERE idempotency_key='key:same'"
+            ).fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(count, 1)
+
+    def test_same_key_different_content_anchor(self):
+        """同键不同分值必须拒绝。"""
+        with transaction(self.db) as conn:
+            self._post(conn, 'key:diff', 100)
+            with self.assertRaises(DataConflictError):
+                self._post(conn, 'key:diff', 200)
+
+    def test_reverse_replay_and_conflicting_reversal(self):
+        with transaction(self.db) as conn:
+            original = self._post(conn, 'original', 100)
+            args = dict(entry_id=original, entry_date=self.day, idempotency_key='reverse',
+                        source_type='manual_void', source_id=original, reason='更正')
+            first = LedgerPostingService.reverse(conn, **args)
+        before = export_backup_data(self.db)
+        with transaction(self.db) as conn:
+            self.assertEqual(first, LedgerPostingService.reverse(conn, **args))
+            for change in (dict(reason='其他'), dict(idempotency_key='another')):
+                with self.assertRaises(DataConflictError):
+                    LedgerPostingService.reverse(conn, **(args | change))
+        self.assertEqual(before, export_backup_data(self.db))
+
+    def test_two_independent_sales_return_documents(self):
+        """两张独立的销售退货单可退相同数量，同一张单重放保持原结果。"""
+        batch = self.stock.receive_batch(
+            product_id=self.product, purchase_price_cents=100, quantity=2,
+            date=self.day, settlement_mode='paid', account_id=self.account)
+        quote = self.order.create_quote(
+            batch_id=batch, customer_id=self.customer, quote_price_cents=500,
+            quote_quantity=2, quote_date=self.day)
+        self.stock.ship_quote(quote, shipped_date=self.day)
+        first = self.returns.return_sale(
+            quote, quantity=1, return_date='2026-12-07', restock=False, reason='退货', operation_id='sale-1')
+        second = self.returns.return_sale(
+            quote, quantity=1, return_date='2026-12-07', restock=False, reason='退货', operation_id='sale-2')
+        self.assertNotEqual(first, second)
+        before = export_backup_data(self.db)
+        replay = self.returns.return_sale(quote, quantity=1, return_date='2026-12-07',
+            restock=False, reason='退货', operation_id='sale-1')
+        self.assertEqual(replay, first)
+        with self.assertRaises(DataConflictError):
+            self.returns.return_sale(quote, quantity=1, return_date='2026-12-07',
+                restock=True, reason='退货', operation_id='sale-1')
+        self.assertEqual(before, export_backup_data(self.db))
+        conn = connect(self.db, read_only=True)
+        try:
+            count = conn.execute(
+                'SELECT COUNT(*) FROM sales_returns WHERE quote_id=?', (quote,)
+            ).fetchone()[0]
+        finally:
+            conn.close()
+        self.assertEqual(count, 2)
+
+
+class MigrationReconcileRestoreTests(_Base):
+    def test_repeated_restore_and_startup_preserve_audit_and_ledger(self):
+        self.stock.receive_batch(
+            product_id=self.product, purchase_price_cents=100, quantity=1,
+            date=self.day, settlement_mode='paid', account_id=self.account)
+        evidence = export_backup_data(self.db)
+        for table in ('audit_events', 'operation_logs', 'ledger_entries', 'ledger_lines'):
+            self.assertTrue(evidence[table], table)
+        source = create_backup(self.db).path
+        target = self.root / 'restored' / 'diaohuo.db'
+        for _ in range(2):
+            restore_database(source, target)
+            self.assertTrue(initialize_database(target)[0])
+            self.assertEqual(export_backup_data(target), evidence)
+
+    def _corrupt_remaining(self, db, delta=5):
+        conn = sqlite3.connect(db)
+        try:
+            conn.execute('UPDATE batches SET remaining = remaining + ?', (delta,))
+            conn.commit()
+        finally:
+            conn.close()
+
+    def test_dirty_batch_blocks_startup_reconcile(self):
+        """前置：正常批次 remaining==流水合计，再手工 +5 破坏守恒。
+        操作：initialize_database；断言：抛 DatabaseRestoreError 且 remaining 未被修平。"""
+        batch = self.stock.receive_batch(
+            product_id=self.product, purchase_price_cents=100, quantity=2,
+            date=self.day, settlement_mode='paid', account_id=self.account)
+        self._corrupt_remaining(self.db, delta=5)
+        before = self._batch_remaining(batch)
+        # 启动先走 migrate_database，其 _verify_database 里对 v7 库也复检库存守恒，
+        # 因此首道门槛是 DatabaseMigrationError，而非 DatabaseRestoreError。
+        with self.assertRaises((DatabaseMigrationError, DatabaseRestoreError)):
+            initialize_database(self.db)
+        self.assertEqual(self._batch_remaining(batch), before)
+
+    def test_dirty_backup_blocks_restore_and_target_sha_unchanged(self):
+        """含脏数据的备份恢复被阻止，原库 SHA 不变。"""
+        target = self.root / 'target.db'
+        migrate_database(target)
+        ProductService(target).create(series='目标产品')
+        target_sha = file_sha256(target)
+
+        dirty = self.root / 'dirty.db'
+        migrate_database(dirty)
+        acct, = FinanceService(dirty).initialize_finance(
+            self.day, [dict(name='现金', opening_balance_cents=100)])
+        prod = ProductService(dirty).create(series='脏产品')
+        InventoryService(dirty).receive_batch(
+            product_id=prod, purchase_price_cents=100, quantity=2,
+            date=self.day, settlement_mode='paid', account_id=acct)
+        self._corrupt_remaining(dirty, delta=5)
+        backup = create_backup(dirty).path
+
+        with self.assertRaises(DatabaseRestoreError):
+            restore_database(backup, target)
+        self.assertEqual(file_sha256(target), target_sha)
+
+    def test_clean_restore_replaces_then_failed_rollback(self):
+        """干净备份整库替换成功；注入替换后复核失败，回滚到 pre_restore 内容。"""
+        source = self.root / 'source.db'
+        migrate_database(source)
+        FinanceService(source).initialize_finance(
+            self.day, [dict(name='现金', opening_balance_cents=100)])
+        ProductService(source).create(series='源产品')
+        source_backup = create_backup(source)
+
+        target = self.root / 'target.db'
+        migrate_database(target)
+        FinanceService(target).initialize_finance(
+            self.day, [dict(name='现金', opening_balance_cents=100)])
+        ProductService(target).create(series='目标产品')
+
+        restore_database(source_backup.path, target)
+        self.assertTrue(self._has_product(target, '源产品'))
+        self.assertFalse(self._has_product(target, '目标产品'))
+
+        from src.services import database_service as service
+        with prepare_database_restore(source_backup.path, target) as prepared:
+            verify = service._require_clean_database
+
+            def fail_after_copy(path):
+                if path == target:
+                    raise RuntimeError('注入复核失败')
+                return verify(path)
+
+            with patch.object(service, '_require_clean_database', side_effect=fail_after_copy), \
+                 self.assertRaises(DatabaseRestoreError):
+                service.apply_database_restore(prepared, target)
+        self.assertTrue(self._has_product(target, '源产品'))
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -17,7 +17,34 @@ def row_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
     return dict(row) if row is not None else None
 
 
+def find_business_request(conn, operation, key):
+    return row_dict(conn.execute(
+        "SELECT * FROM business_requests WHERE operation=? AND request_key=?",
+        (operation, key),
+    ).fetchone())
+
+
+def insert_business_request(conn, *, operation, request_key, input_json, payment_id=None,
+                            batch_id=None, shipment_id=None, sales_return_id=None,
+                            purchase_return_id=None, allocated_cents=None, warnings_json=None):
+    conn.execute(
+        "INSERT INTO business_requests(operation,request_key,input_json,payment_id,batch_id,"
+        "shipment_id,sales_return_id,purchase_return_id,allocated_cents,warnings_json) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?)",
+        (operation, request_key, input_json, payment_id, batch_id, shipment_id,
+         sales_return_id, purchase_return_id, allocated_cents, warnings_json),
+    )
+
+
 IMPORT_COLUMNS = {
+    "business_requests": (
+        "operation", "request_key", "input_json", "payment_id", "batch_id",
+        "shipment_id", "sales_return_id", "purchase_return_id", "allocated_cents", "warnings_json",
+    ),
+    "sn_attribution_reviews": (
+        "sn", "product_id", "shipment_allocation_id", "attribution_kind",
+        "releases_occupation", "basis", "impact_scope", "return_rule", "confirmed_at",
+    ),
     "operation_logs": ("operation", "table_name", "record_id", "description", "created_at"),
     "price_snapshots": ("import_date", "item_count", "created_at"),
     "price_snapshot_items": ("snapshot_id", "series", "cpu", "ram", "storage", "gpu", "note", "norm_key"),

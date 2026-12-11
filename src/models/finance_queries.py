@@ -7,7 +7,6 @@ from datetime import date
 from src.models.connection import connect
 from src.models.inventory_repository import duplicate_active_shipped_sns, normalize_sn_list
 
-
 def get_finance_setup_state(db_path=None) -> dict:
     conn = connect(db_path, read_only=True)
     try:

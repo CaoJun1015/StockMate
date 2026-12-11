@@ -77,8 +77,12 @@ def read_json_backup(json_path):
             required -= {"shipment_allocations", "inventory_movements"}
         if version < 6:
             required -= {"sales_return_allocations"}
+        if version < 8:
+            required.discard("business_requests")
         if version < 7:
             required -= {"payment_refund_allocations"}
+        if version < 9:
+            required.discard("sn_attribution_reviews")
     missing = required - document["data"].keys()
     if missing:
         raise ValueError("备份缺少必要数据表：" + "、".join(sorted(missing)))
@@ -351,6 +355,10 @@ def populate_json_database(conn, document):
             created_at=setting.get("created_at"),
         )
 
+    # Full imports preserve explicit IDs, including the input's business references.
+    for record in payload.get("business_requests", []):
+        import_record(conn, "business_requests", record)
+
     for event in payload.get("audit_events", []):
         row = dict(event)
         entity_map = maps.get(row.get("entity_type"))
@@ -365,6 +373,14 @@ def populate_json_database(conn, document):
                 item["batch_id"] = _remap(item.get("batch_id"), maps["batches"])
             row["after_json"] = json.dumps(detail, ensure_ascii=False)
         import_record(conn, "audit_events", row)
+
+    for review in payload.get("sn_attribution_reviews", []):
+        row = dict(review)
+        row["product_id"] = _remap(row.get("product_id"), maps["products"])
+        row["shipment_allocation_id"] = _remap(
+            row.get("shipment_allocation_id"), maps["shipment_allocations"]
+        )
+        import_record(conn, "sn_attribution_reviews", row)
 
     for table in ("operation_logs", "price_snapshots", "price_snapshot_items"):
         for record in payload.get(table, []):

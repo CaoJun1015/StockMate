@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import date
 
 from src.models.connection import transaction
@@ -11,7 +12,7 @@ from src.models.inventory_repository import (
     insert_shipment_allocation,
     normalize_sn_list,
     serialize_sn_list,
-    shipped_sns,
+    shipped_sn_keys,
 )
 from src.models.finance_repository import (
     add_supplier_payment_allocation,
@@ -37,6 +38,7 @@ from src.models.repositories import (
     soft_delete,
     sync_quote_payment_state,
 )
+from src.services.business_request import BusinessRequest
 from src.services.exceptions import (
     DataConflictError,
     InsufficientStockError,
@@ -151,6 +153,7 @@ class InventoryService:
         sn_list: str = "",
         settlement_mode: str = "credit",
         account_id: int | None = None,
+        request_key: str | None = None,
     ) -> int:
         if (
             isinstance(purchase_price_cents, bool)
@@ -168,6 +171,13 @@ class InventoryService:
             raise ValidationError("赊购必须选择供应商")
 
         with transaction(self.db_path) as conn:
+            request = BusinessRequest(conn, "batch_receipt", request_key,
+                product_id=product_id, purchase_price_cents=purchase_price_cents,
+                quantity=quantity, date=date, remark=remark, supplier_id=supplier_id,
+                supplier_name=supplier_name, selected_supplier_name=selected_supplier_name,
+                sn_list=sn_list, settlement_mode=settlement_mode, account_id=account_id)
+            if request.previous:
+                return request.previous["batch_id"]
             LedgerPostingService.require_enabled(conn, date)
             if not get_active_entity(conn, "products", product_id):
                 raise NotFoundError("机型不存在或已删除")
@@ -320,6 +330,7 @@ class InventoryService:
                 batch_id,
                 f"数量={quantity}, 单价分={purchase_price_cents}",
             )
+            request.save(batch_id=batch_id)
             return batch_id
 
     def ship_quote(
@@ -330,9 +341,14 @@ class InventoryService:
         *,
         allocations: list[dict] | None = None,
         remark: str = "",
+        request_key: str | None = None,
     ) -> dict:
-        shipped_date = shipped_date or date.today().isoformat()
         with transaction(self.db_path) as conn:
+            request = BusinessRequest(conn, "shipment", request_key, quote_id=quote_id,
+                shipped_date=shipped_date, allocations=allocations, sn_list=sn_list, remark=remark)
+            if request.previous:
+                return {"sn_compatibility_warnings": json.loads(request.previous["warnings_json"])}
+            shipped_date = shipped_date or date.today().isoformat()
             LedgerPostingService.require_enabled(conn, shipped_date)
             quote = get_active_entity(conn, "quotes", quote_id)
             if not quote:
@@ -357,8 +373,10 @@ class InventoryService:
             normalized: list[dict] = []
             seen_batches: set[int] = set()
             request_sns: set[str] = set()
+            request_sn_keys: set[tuple[str, int]] = set()
             warning_sns: list[str] = []
-            existing_sns = shipped_sns(conn)
+            existing_sn_keys = shipped_sn_keys(conn)
+            anchor_product_id = int(anchor_batch["product_id"])
             for item in allocations:
                 try:
                     batch_id = int(item["batch_id"])
@@ -381,9 +399,16 @@ class InventoryService:
                     )
                 if len(set(item_sns)) != len(item_sns):
                     raise ValidationError(f"批次#{batch_id}存在重复SN", diagnostic_code="SN_INVALID")
-                duplicates = (set(item_sns) & request_sns) | (set(item_sns) & existing_sns)
+                # Occupied = same (SN, product_id). A confirmed cross-model reuse
+                # (different product_id) is allowed; same-model duplicates are rejected.
+                requested_keys = {(sn, anchor_product_id) for sn in item_sns}
+                duplicates = (
+                    (requested_keys & request_sn_keys)
+                    | (requested_keys & existing_sn_keys)
+                )
                 if duplicates:
-                    raise ValidationError(f"SN已出库或重复：{sorted(duplicates)[0]}", diagnostic_code="SN_INVALID")
+                    sn = sorted(duplicates)[0][0]
+                    raise ValidationError(f"SN已出库或重复：{sn}", diagnostic_code="SN_INVALID")
                 batch_sns = set(normalize_sn_list(batch.get("sn_list", "")))
                 complete_batch_sns = len(batch_sns) == batch["quantity"]
                 unknown = set(item_sns) - batch_sns
@@ -394,6 +419,7 @@ class InventoryService:
                 if unknown:
                     warning_sns.extend(sorted(unknown))
                 request_sns.update(item_sns)
+                request_sn_keys.update(requested_keys)
                 seen_batches.add(batch_id)
                 normalized.append({
                     "batch": batch,
@@ -529,6 +555,7 @@ class InventoryService:
                 conn, "出库", "quotes", quote_id,
                 f"批次={len(normalized)}, 数量={quantity}, SN={combined_sns}"
             )
+            request.save(shipment_id=snapshot_id, warnings_json=json.dumps(warning_sns, ensure_ascii=False))
             return {"sn_compatibility_warnings": warning_sns}
 
     @staticmethod

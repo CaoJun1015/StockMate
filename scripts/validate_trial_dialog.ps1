@@ -1,5 +1,12 @@
 param([Parameter(Mandatory)][int]$ChildProcess,[Parameter(Mandatory)][string]$Source,[switch]$VerifySessionLock)
 $ErrorActionPreference = 'Stop'
+Push-Location (Split-Path $PSScriptRoot -Parent)
+try {
+    $expectedSchema = python -B -c 'from src.models.schema import SCHEMA_VERSION; print(SCHEMA_VERSION)'
+    if ($LASTEXITCODE -or $expectedSchema -notmatch '^\d+$') { throw 'Could not read the expected database schema.' }
+} finally {
+    Pop-Location
+}
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -TypeDefinition @'
 using System;
@@ -68,7 +75,7 @@ $confirm = Get-AppWindow '创建独立试用库'
 Write-Output "Packaged confirmation: $($confirm.Current.Name)"
 $controls = @(Get-Controls $confirm)
 $labels = ($controls | ForEach-Object { $_.Current.Name }) -join ' '
-if (-not $labels.Contains($Source) -or -not $labels.Contains('schema 7')) { throw "Unexpected confirmation: $labels" }
+if (-not $labels.Contains($Source) -or -not $labels.Contains("schema $expectedSchema")) { throw "Unexpected confirmation: $labels" }
 $yes = $controls | Where-Object { $_.Current.ControlType.ProgrammaticName -eq 'ControlType.Button' -and
     $_.Current.Name -match 'Yes|是' } | Select-Object -First 1
 if (-not $yes) { throw "Missing confirmation control: $labels" }

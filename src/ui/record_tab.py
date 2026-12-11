@@ -14,7 +14,10 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt, QDate, QTimer
 from PyQt6.QtGui import QColor, QClipboard
 
+from uuid import uuid4
+
 from src import diagnostics
+from src.ui.document_submission import refresh_saved_document, submit_document
 from src.ui.diagnostic_dialog import tracked, refreshed, error_dialog
 from src.models.queries import (
     get_batch_detail,
@@ -505,12 +508,14 @@ class RecordTab(QWidget):
             return
 
         diagnostics.emit("validation.completed", "passed", entity_id=quote_id)
+        request_key = uuid4().hex
         dlg = ShipmentDialog(self, quote, batches)
         if dlg.exec():
             data = dlg.get_data()
             try:
-                result = self.inventory_service.ship_quote(
+                result = submit_document(self, self.inventory_service.ship_quote,
                     quote_id,
+                    request_key=request_key,
                     shipped_date=data.get("shipped_date"),
                     allocations=data.get("allocations"),
                     remark=data.get("remark", ""),
@@ -524,7 +529,7 @@ class RecordTab(QWidget):
                 message += "\n\n以下SN因历史入库SN不完整已兼容放行，并写入审计：\n"
                 message += "、".join(warnings[:10])
             QMessageBox.information(self, "成功", message)
-            self.main.refresh_after_write()
+            refresh_saved_document(self, self.main.refresh_after_write)
 
     @tracked("receipt_payment", query=False)
     def on_receive_payment(self):
@@ -544,6 +549,7 @@ class RecordTab(QWidget):
             QMessageBox.warning(self, "提示", f"当前状态为「{status}」，无法收款")
             return
 
+        request_key = uuid4().hex
         dlg = PaymentDialog(self, title="收款", pay_type="receivable", quote=quote)
         if dlg.exec():
             data = dlg.get_data()
@@ -557,19 +563,20 @@ class RecordTab(QWidget):
                 QMessageBox.warning(self, "收款失败", "报价未关联客户，无法记录客户收款")
                 return
             try:
-                self.payment_service.receive_customer_payment(
+                submit_document(self, self.payment_service.receive_customer_payment,
                     customer_id,
                     yuan_to_cents(data["amount"]),
                     data["pay_date"],
                     data["method"],
                     data["remark"],
+                    request_key=request_key,
                     account_id=data["account_id"],
                 )
             except ServiceError as exc:
                 error_dialog(self, "收款失败", str(exc), diagnostics.handled(exc))
                 return
             QMessageBox.information(self, "成功", f"收款 ¥{data['amount']:.0f} 已记录！")
-            self.main.refresh_after_write()
+            refresh_saved_document(self, self.main.refresh_after_write)
 
     @tracked("sale_return", query=False)
     def on_return_sale(self):
@@ -585,12 +592,15 @@ class RecordTab(QWidget):
             QMessageBox.warning(self, "提示", "只有已出库或已收款订单可以退货")
             return
         allocations = list_shipment_allocations(quote_id)
-        net_returnable = sum(
-            item["quantity"] - item.get("returned_quantity", 0) for item in allocations
-        )
+        net_returnable = sum(item["returnable_quantity"] for item in allocations)
         if net_returnable <= 0:
             diagnostics.rejection("INVALID_ORDER_STATE")
-            QMessageBox.warning(self, "提示", "该订单已全部退货，不能继续创建退货")
+            message = (
+                "该订单无可退设备。已核实转卖的设备请按实际销售单退货。"
+                if any(item["resold_sn_list"] for item in allocations)
+                else "该订单没有剩余可退数量。"
+            )
+            QMessageBox.warning(self, "提示", message)
             return
         def preview_return(data):
             return self.return_service.preview_sale_return(
@@ -601,6 +611,7 @@ class RecordTab(QWidget):
                 cash_refund_cents=yuan_to_cents(data["refund"]),
                 restock_allocations=data.get("restock_allocations"),
             )
+        operation_id = uuid4().hex
         dialog = ReturnDialog(
             "销售退货",
             self,
@@ -614,9 +625,10 @@ class RecordTab(QWidget):
             return
         data = dialog.get_data()
         try:
-            self.return_service.return_sale(
+            submit_document(self, self.return_service.return_sale,
                 quote_id,
                 quantity=data["quantity"],
+                operation_id=operation_id,
                 return_date=data["date"],
                 restock=data["restock"],
                 reason=data["reason"],
@@ -628,7 +640,7 @@ class RecordTab(QWidget):
             error_dialog(self, "销售退货失败", str(exc), diagnostics.handled(exc))
             return
         QMessageBox.information(self, "成功", "销售退货已记录")
-        self.main.refresh_after_write()
+        refresh_saved_document(self, self.main.refresh_after_write)
 
     @tracked("shipment_detail", query=True)
     def on_shipment_detail(self):
