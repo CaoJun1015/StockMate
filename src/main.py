@@ -25,15 +25,16 @@ from PyQt6.QtGui import QAction, QClipboard, QColor
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 
 from src.services.database_service import (
-    initialize_database, prepare_database_restore, apply_database_restore,
+    StartupAssessment, StartupMode, finish_normal_startup, initialize_database, inspect_database_startup,
 )
 from src import diagnostics
 from src.instance_lock import acquire, InstanceBusy
-from src.models.migrations import NewerDatabaseError
 from src.ui.startup_source import select_source, select_trial_backup
+from src.ui.startup_recovery import (
+    StartupRecoveryWindow, confirm_supplier_balance_repair, restore_backup_interactively,
+)
 from src.ui.diagnostic_dialog import error_dialog, export_dialog, viewer
 from src.ui.style import APP_STYLE
-from src.ui.display_labels import OBJECT_LABELS
 from src.ui.dialogs import (
     ShipmentDialog, PaymentDialog, PaymentEditDialog, StatementDialog,
     ProductEditDialog, BatchDialog, CustomerDialog, QuoteEditDialog,
@@ -49,14 +50,13 @@ from src.ui.utils import _validate_date, _global_excepthook
 from src.ui.background_tasks import (
     has_background_tasks, write_text_atomically,
 )
-from src.models.migrations import DatabaseMigrationError
 from src.models.connection import (
-    DatabaseRestoreError,
     create_backup,
     get_backup_dir,
     get_app_path,
     get_data_dir,
     get_database_path,
+    restrict_database_writes,
 )
 from src.models.schema import SCHEMA_VERSION
 from src.services.reconciliation_service import ReconciliationService
@@ -74,14 +74,17 @@ from src.utils.remote_diagnose import search_diagnose, get_diagnose_tree, get_al
 # 主窗口
 # ============================================================
 class MainWindow(QMainWindow):
-    def __init__(self):
+    def __init__(self, *, startup_message=None):
         super().__init__()
         self.setWindowTitle(APP_DISPLAY_NAME)
         self.setMinimumSize(1100, 700)
 
         # 初始化数据库（含自动备份 + 完整性检查）
-        init_ok, init_msg = initialize_database()
-        self.backup_status = init_msg
+        if startup_message is None:
+            _, startup_message = initialize_database(
+                confirm_supplier_balance_repair=lambda balances: confirm_supplier_balance_repair(self, balances),
+            )
+        self.backup_status = startup_message
 
         # 中心控件
         central = QWidget()
@@ -427,30 +430,12 @@ class MainWindow(QMainWindow):
         central.setEnabled(False)
         self.menuBar().setEnabled(False)
         try:
-            with prepare_database_restore(file_path, backup_format=backup_format) as prepared:
-                counts = prepared.report.metrics.get("table_counts", {})
-                summary = "、".join(f"{OBJECT_LABELS.get(name, name)}: {count}" for name, count in counts.items())
-                reply = QMessageBox.question(
-                    self, "确认完整替换恢复",
-                    f"备份已通过升级、完整性与业务对账。\n{file_path}\n{summary}\n\n"
-                    "将完整替换当前数据库，不会合并记录。\n"
-                    "恢复前自动创建安全备份，成功后退出程序。确定继续？",
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                    QMessageBox.StandardButton.No,
-                )
-                if reply != QMessageBox.StandardButton.Yes:
-                    return
-                result = apply_database_restore(prepared)
-        except DatabaseRestoreError as exc:
-            safety = str(exc.safety_backup.path) if exc.safety_backup else "未生成（替换前预检失败时无需备份）"
-            error_dialog(self, "恢复失败", f"{exc}\n\n安全备份：{safety}", diagnostics.handled(exc))
-            return
+            restored = restore_backup_interactively(self, file_path, get_database_path(), backup_format=backup_format)
         finally:
             central.setEnabled(True)
             self.menuBar().setEnabled(True)
-        safety = str(result.safety_backup.path) if result.safety_backup else "原数据库不存在"
-        QMessageBox.information(self, "恢复成功", f"已完整恢复备份。\n安全备份：{safety}\n程序将退出，请重新启动。")
-        QApplication.instance().quit()
+        if restored:
+            QApplication.instance().quit()
 
     def on_statement(self):
         dlg = StatementDialog(self)
@@ -691,6 +676,13 @@ class MainWindow(QMainWindow):
         dlg.exec()
 
 
+def _run_restricted_startup(app, assessment):
+    with restrict_database_writes(assessment.path):
+        recovery = StartupRecoveryWindow(assessment)
+        recovery.show()
+        return app.exec()
+
+
 def main():
     app = QApplication(sys.argv)
     if diagnostics.session is None:
@@ -706,26 +698,33 @@ def main():
         identity = diagnostics.handled(exc, "INSTANCE_BUSY" if isinstance(exc, InstanceBusy) else "LOCK_FAILED")
         error_dialog(None, "无法启动第二个实例", str(exc), identity)
         return 1
+    path = get_database_path().resolve()
+    creating_trial = "--create-trial" in sys.argv[1:]
     try:
-        creating_trial = "--create-trial" in sys.argv[1:]
         choose_source = select_trial_backup if creating_trial else select_source
         if not choose_source():
             return 0
-        window = MainWindow()
+    except Exception as exc:
+        if creating_trial:
+            error_dialog(None, "无法创建试用库", str(exc), diagnostics.handled(exc))
+            return 1
+        assessment = StartupAssessment(StartupMode.RECOVERY, path, failed_stage="确认数据库来源", error=exc)
+        return _run_restricted_startup(app, assessment)
+
+    assessment = inspect_database_startup(path)
+    if assessment.mode is not StartupMode.NORMAL:
+        return _run_restricted_startup(app, assessment)
+
+    try:
+        window = MainWindow(startup_message=finish_normal_startup(assessment))
         if creating_trial:
             window.setWindowTitle(f"{APP_DISPLAY_NAME} · 旧库副本试用")
         if getattr(sys, "frozen", False):
-            get_database_path().with_name("source-confirmed-v1").touch()
+            path.with_name("source-confirmed-v1").touch()
     except Exception as exc:
-        newer = isinstance(exc, NewerDatabaseError)
-        code = "DB_VERSION_NEWER" if newer else ("DB_MIGRATION_FAILED" if isinstance(exc, DatabaseMigrationError) else "UNEXPECTED_EXCEPTION")
-        identity = diagnostics.handled(exc, code)
-        backup = getattr(exc, "backup", None) or getattr(exc, "safety_backup", None)
-        message = str(exc) + (f"\n备份：{backup.path}" if backup else "")
-        if getattr(exc, "rollback_status", None):
-            message += f"\n回滚结果：{exc.rollback_status}"
-        error_dialog(None, "需要新版 StockMate" if newer else "启动失败", message, identity)
-        return 1
+        assessment = StartupAssessment(StartupMode.RECOVERY, path, migration_backup=assessment.migration_backup,
+                                       failed_stage="打开业务界面", error=exc)
+        return _run_restricted_startup(app, assessment)
     window.show()
     if diagnostics.session is None or diagnostics.session.restricted:
         window.statusBar().showMessage("诊断记录受限，可在帮助菜单查看。", 15000)
@@ -733,8 +732,8 @@ def main():
         if QMessageBox.question(window, "上次记录不完整", "发现未正常结束的诊断会话。是否导出诊断包？",
                                 defaultButton=QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
             export_dialog(window)
-    sys.exit(app.exec())
+    return app.exec()
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -630,6 +630,26 @@ def get_customer_actual_performance(customer_id: int, db_path=None) -> dict:
     }
 
 
+def get_missing_supplier_ledger_balances(conn) -> dict[int, int]:
+    """Propose AP balances only when the supplier cache is NULL and the ledger is enabled."""
+    rows = conn.execute(
+        """
+        SELECT s.id, COALESCE(SUM(l.credit_cents-l.debit_cents),0) AS balance_cents
+        FROM suppliers s
+        JOIN finance_settings f ON f.id=1 AND f.enabled_at IS NOT NULL
+        JOIN ledger_accounts a ON a.code='AP' AND a.is_system=1
+        LEFT JOIN ledger_lines l ON l.supplier_id=s.id AND l.account_id=a.id
+        WHERE s.balance_cents IS NULL
+        GROUP BY s.id
+        HAVING COUNT(CASE WHEN l.id IS NOT NULL AND (
+            typeof(l.debit_cents)!='integer' OR typeof(l.credit_cents)!='integer'
+        ) THEN 1 END)=0
+        ORDER BY s.id
+        """
+    )
+    return {row["id"]: row["balance_cents"] for row in rows}
+
+
 def collect_finance_reconciliation_snapshot(db_path=None, *, conn=None) -> dict:
     owns_connection = conn is None
     if owns_connection:

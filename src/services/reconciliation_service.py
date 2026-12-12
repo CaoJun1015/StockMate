@@ -62,8 +62,8 @@ class ReconciliationService:
     def __init__(self, db_path=None):
         self.db_path = db_path
 
-    def run(self) -> ReconciliationReport:
-        snapshot, finance = collect_reconciliation_snapshots(self.db_path)
+    def run(self, *, conn=None) -> ReconciliationReport:
+        snapshot, finance = collect_reconciliation_snapshots(self.db_path, conn=conn)
         issues: list[ReconciliationIssue] = []
 
         for result in snapshot["integrity"]:

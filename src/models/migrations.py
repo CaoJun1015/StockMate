@@ -562,6 +562,9 @@ def _verify_v5_schema(conn: sqlite3.Connection) -> None:
     for table in ("shipment_allocations", "inventory_movements"):
         if not _table_exists(conn, table):
             raise DatabaseMigrationError(f"schema v5 missing table: {table}")
+
+
+def _verify_migrated_inventory(conn: sqlite3.Connection) -> None:
     mismatches = conn.execute(
         """SELECT b.id,b.remaining,COALESCE(SUM(im.quantity_delta),0) movement_balance
            FROM batches b LEFT JOIN inventory_movements im ON im.batch_id=b.id
@@ -619,7 +622,7 @@ def _migration_snapshot(conn: sqlite3.Connection) -> dict[str, int]:
     return snapshot
 
 
-def _verify_database(
+def _verify_database_structure(
     conn: sqlite3.Connection,
     backup: BackupInfo | None,
 ) -> None:
@@ -654,6 +657,17 @@ def _verify_database(
             f"{row['table']}#{row['rowid']}" for row in foreign_keys[:10]
         )
         raise DatabaseMigrationError(f"迁移后外键检查失败: {sample}", backup)
+
+
+def _verify_database(conn: sqlite3.Connection, backup: BackupInfo | None) -> None:
+    _verify_database_structure(conn, backup)
+    _verify_migrated_inventory(conn)
+
+
+def verify_current_database(conn: sqlite3.Connection) -> None:
+    if conn.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+        raise DatabaseMigrationError("数据库结构版本与当前程序不一致")
+    _verify_database_structure(conn, None)
 
 
 def _migrate_legacy_to_v2(conn: sqlite3.Connection) -> None:

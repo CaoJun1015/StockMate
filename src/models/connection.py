@@ -6,7 +6,9 @@ import hashlib
 import os
 import sqlite3
 import sys
+from collections import Counter
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -45,9 +47,46 @@ BACKUP_DIR = str(get_backup_dir())
 MAX_BACKUPS = 30
 
 
+class DatabaseWriteBlocked(PermissionError):
+    """The desktop session has restricted writes to this database."""
+
+
+_restricted_databases: Counter[Path] = Counter()
+_maintenance_target: ContextVar[Path | None] = ContextVar("maintenance_target", default=None)
+
+
+@contextmanager
+def restrict_database_writes(db_path):
+    path = Path(db_path).resolve()
+    _restricted_databases[path] += 1
+    try:
+        yield
+    finally:
+        _restricted_databases[path] -= 1
+        if not _restricted_databases[path]:
+            del _restricted_databases[path]
+
+
+@contextmanager
+def _allow_database_maintenance(db_path):
+    """For verified repair and whole-database replacement services only."""
+    token = _maintenance_target.set(Path(db_path or get_database_path()).resolve())
+    try:
+        yield
+    finally:
+        _maintenance_target.reset(token)
+
+
+def _require_database_write(path: Path) -> None:
+    target = path.resolve()
+    if _restricted_databases[target] and _maintenance_target.get() != target:
+        raise DatabaseWriteBlocked("当前业务库处于只读保护，业务写入已暂停")
+
+
 def connect(db_path: str | os.PathLike[str] | None = None, *, read_only: bool = False) -> sqlite3.Connection:
     path = Path(db_path or get_database_path())
     if not read_only:
+        _require_database_write(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(path)
     else:
@@ -130,7 +169,7 @@ def create_backup(
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     target = backup_dir / f"{prefix}_{timestamp}.db"
 
-    source = connect(source_path)
+    source = connect(source_path, read_only=True)
     destination = sqlite3.connect(target)
     try:
         source.backup(destination)
@@ -164,6 +203,7 @@ def database_version_and_integrity(path: Path) -> tuple[int, str]:
 
 
 def copy_database(source_path: Path, destination_path: Path) -> None:
+    _require_database_write(destination_path)
     source = connect(source_path, read_only=True)
     destination = sqlite3.connect(destination_path)
     try:

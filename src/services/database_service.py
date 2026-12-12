@@ -4,18 +4,24 @@ from __future__ import annotations
 
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Callable
 import os
 
 from src.diagnostics import phase
 from src.models.connection import (
     create_backup, get_database_path, transaction, copy_database, connect,
-    database_version_and_integrity, file_sha256, DatabaseRestoreError, RestoreInfo,
+    database_version_and_integrity, file_sha256, BackupInfo, DatabaseRestoreError, RestoreInfo,
+    _allow_database_maintenance,
 )
-from src.models.migrations import migrate_database, rebuild_import_history
+from src.models.migrations import (
+    check_supported_schema, migrate_database, rebuild_import_history, verify_current_database,
+)
 from src.models.schema import SCHEMA_VERSION
 from src.models.repositories import require_empty_import_target
+from src.services.historical_repair_service import HistoricalRepairService
 from src.services.reconciliation_service import (
     ReconciliationReport,
     ReconciliationService,
@@ -45,13 +51,77 @@ def current_database_is_empty(path):
     return True
 
 
-def initialize_database(db_path=None) -> tuple[bool, str]:
+class StartupMode(Enum):
+    NORMAL = "normal"
+    READ_ONLY = "read_only"
+    RECOVERY = "recovery"
+
+
+@dataclass(frozen=True)
+class StartupAssessment:
+    mode: StartupMode
+    path: Path
+    report: ReconciliationReport | None = None
+    migration_backup: BackupInfo | None = None
+    failed_stage: str = ""
+    error: Exception | None = None
+
+
+def inspect_database_startup(db_path=None, *, allow_upgrade=True) -> StartupAssessment:
+    """Classify startup without opening a write connection to a current-schema database."""
+    path = Path(db_path or get_database_path()).resolve()
+    stage = "数据库版本检查"
+    migration_backup = None
+    try:
+        version = check_supported_schema(path)
+        if version != SCHEMA_VERSION:
+            if not allow_upgrade:
+                raise DatabaseRestoreError("请重新启动以确认数据来源和数据库版本")
+            stage = "数据库迁移"
+            if version is not None:
+                with closing(connect(path, read_only=True)) as conn:
+                    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                    required = {"products", "batches", "quotes", "customers", "suppliers", "payments"}
+                    if not required.issubset(tables):
+                        raise DatabaseRestoreError("所选文件缺少 StockMate 业务表，请核实数据库来源")
+            migration_backup = migrate_database(path)
+        stage = "结构、完整性和外键检查"
+        with closing(connect(path, read_only=True)) as conn:
+            conn.execute("BEGIN")
+            verify_current_database(conn)
+            stage = "业务对账"
+            report = ReconciliationService(path).run(conn=conn)
+    except Exception as exc:
+        return StartupAssessment(StartupMode.RECOVERY, path, migration_backup=migration_backup,
+                                 failed_stage=stage, error=exc)
+    mode = StartupMode.NORMAL if report.is_clean else StartupMode.READ_ONLY
+    return StartupAssessment(mode, path, report, migration_backup)
+
+
+def finish_normal_startup(assessment: StartupAssessment) -> str:
+    if assessment.mode is not StartupMode.NORMAL:
+        raise DatabaseRestoreError("业务库尚未通过启动对账")
+    return _backup_startup(assessment.path, assessment.migration_backup, "自动对账通过")
+
+
+def initialize_database(
+    db_path=None, *, confirm_supplier_balance_repair: Callable[[dict[int, int]], bool] | None = None,
+) -> tuple[bool, str]:
     path = Path(db_path or get_database_path())
     migration_backup = migrate_database(path)
     report = reconcile_database(path)
-    if not report.is_clean:
-        raise DatabaseRestoreError("启动对账失败，请核实业务库后重试。\n" + report.format_text())
     reconciliation_note = "自动对账通过"
+    if not report.is_clean:
+        repair = HistoricalRepairService(path)
+        balances = repair.preview_missing_supplier_balances() if confirm_supplier_balance_repair else {}
+        if not balances or not confirm_supplier_balance_repair(balances):
+            raise DatabaseRestoreError("启动对账失败，请核实业务库后重试。\n" + report.format_text())
+        backup = repair.apply_missing_supplier_balances(balances)
+        reconciliation_note = f"供应商余额已重算，自动对账通过；修复前备份: {backup.path.name}"
+    return True, _backup_startup(path, migration_backup, reconciliation_note)
+
+
+def _backup_startup(path, migration_backup, reconciliation_note):
     try:
         regular_backup = create_backup(path)
         backup_note = (
@@ -64,10 +134,7 @@ def initialize_database(db_path=None) -> tuple[bool, str]:
     migration_note = (
         f"；迁移备份: {migration_backup.path.name}" if migration_backup else ""
     )
-    return (
-        True,
-        f"数据库初始化成功{migration_note}；{reconciliation_note}；{backup_note}",
-    )
+    return f"数据库初始化成功{migration_note}；{reconciliation_note}；{backup_note}"
 
 
 def import_json_into_empty_database(json_path, db_path) -> dict:
@@ -175,6 +242,7 @@ def apply_database_restore(prepared: PreparedRestore, db_path=None) -> RestoreIn
     existed = target.exists()
     safety = None
     try:
+        check_supported_schema(target)
         safety = create_backup(target, prefix="pre_restore", retain=False)
         if existed and safety is None:
             raise DatabaseRestoreError("无法创建恢复前安全备份")
@@ -182,14 +250,16 @@ def apply_database_restore(prepared: PreparedRestore, db_path=None) -> RestoreIn
         raise DatabaseRestoreError(f"恢复前备份失败，当前库未替换：{exc}") from exc
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
-        copy_database(prepared.staged, target)
+        with _allow_database_maintenance(target):
+            copy_database(prepared.staged, target)
         _require_clean_database(target)
     except Exception as exc:
         if safety:
             try:
                 if file_sha256(safety.path) != safety.sha256:
                     raise ValueError("安全备份摘要发生变化")
-                copy_database(safety.path, target)
+                with _allow_database_maintenance(target):
+                    copy_database(safety.path, target)
                 if database_version_and_integrity(target)[1] != "ok":
                     raise ValueError("安全备份回滚完整性检查失败")
             except Exception as rollback:

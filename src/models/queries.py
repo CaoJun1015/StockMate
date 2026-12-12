@@ -1358,15 +1358,17 @@ def collect_reconciliation_snapshot(db_path=None, *, conn=None) -> dict:
             conn.close()
 
 
-def collect_reconciliation_snapshots(db_path=None) -> tuple[dict, dict]:
+def collect_reconciliation_snapshots(db_path=None, *, conn=None) -> tuple[dict, dict]:
     """Read both reconciliation domains from the same SQLite snapshot."""
-    conn = connect(db_path, read_only=True)
-    try:
-        conn.execute("BEGIN")
+    if conn is not None:
         return (
             collect_reconciliation_snapshot(conn=conn),
             collect_finance_reconciliation_snapshot(conn=conn),
         )
+    conn = connect(db_path, read_only=True)
+    try:
+        conn.execute("BEGIN")
+        return collect_reconciliation_snapshots(conn=conn)
     finally:
         conn.close()
 

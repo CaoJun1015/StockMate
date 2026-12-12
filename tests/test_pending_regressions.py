@@ -11,6 +11,7 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
 import sqlite3
 import json
+from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 import tempfile
@@ -19,17 +20,21 @@ from pathlib import Path
 from unittest.mock import patch
 
 from src.models.connection import (
-    connect, transaction, create_backup, file_sha256, DatabaseRestoreError,
+    connect, copy_database, transaction, create_backup, file_sha256, DatabaseRestoreError,
+    DatabaseWriteBlocked, restrict_database_writes,
 )
 from src.models.migrations import migrate_database, DatabaseMigrationError
 from src.models.queries import export_backup_data, list_shipment_allocations
+from src.models.schema import SCHEMA_VERSION
 from src.services.database_service import (
     initialize_database, prepare_database_restore, apply_database_restore, restore_database,
+    inspect_database_startup, StartupMode,
 )
 from src.services.exceptions import (
     DataConflictError, InsufficientStockError, NotFoundError, ServiceError, ValidationError,
 )
 from src.services.finance_service import FinanceService
+from src.services.historical_repair_service import HistoricalRepairService
 from src.services.inventory_service import InventoryService
 from src.services.ledger_posting_service import LedgerPostingService
 from src.services.order_service import OrderService
@@ -668,6 +673,238 @@ class LedgerIdempotencyTests(_Base):
 
 
 class MigrationReconcileRestoreTests(_Base):
+    def _use_legacy_party_balances(self):
+        with transaction(self.db) as conn:
+            for table in ('customers', 'suppliers'):
+                conn.execute(f'ALTER TABLE {table} RENAME COLUMN balance_cents TO old_balance_cents')
+                conn.execute(f'ALTER TABLE {table} ADD COLUMN balance_cents INTEGER')
+                conn.execute(f'UPDATE {table} SET balance_cents=old_balance_cents')
+                conn.execute(f'ALTER TABLE {table} DROP COLUMN old_balance_cents')
+
+    def test_new_parties_start_with_integer_zero_on_migrated_schema(self):
+        self._use_legacy_party_balances()
+        customer = CustomerService(self.db).create(name='旧库新增客户')
+        batch = self.stock.receive_batch(
+            product_id=self.product, purchase_price_cents=1200, quantity=2,
+            date=self.day, supplier_name='旧库入库新增供应商', settlement_mode='paid',
+            account_id=self.account,
+        )
+        data = export_backup_data(self.db)
+        self.assertEqual(data['customers'][-1]['id'], customer)
+        self.assertEqual(data['customers'][-1]['balance_cents'], 0)
+        self.assertEqual(data['batches'][-1]['id'], batch)
+        self.assertEqual(data['suppliers'][-1]['id'], data['batches'][-1]['supplier_id'])
+        self.assertEqual(data['suppliers'][-1]['balance_cents'], 0)
+        self.assertTrue(initialize_database(self.db)[0])
+
+    def _legacy_supplier_missing_balance(self):
+        self._use_legacy_party_balances()
+        with transaction(self.db) as conn:
+            supplier = conn.execute("INSERT INTO suppliers(name) VALUES ('旧版新增供应商')").lastrowid
+        self.stock.receive_batch(
+            product_id=self.product, purchase_price_cents=1200, quantity=2,
+            date=self.day, supplier_id=supplier,
+        )
+        self.payments.record_supplier_payment(supplier, 3000, self.day, account_id=self.account)
+        return supplier
+
+    def test_startup_can_recover_missing_supplier_cache_without_changing_evidence(self):
+        supplier = self._legacy_supplier_missing_balance()
+        evidence = export_backup_data(self.db)
+        with self.assertRaisesRegex(DatabaseRestoreError, 'CENTS_TYPE'):
+            initialize_database(self.db, confirm_supplier_balance_repair=lambda _: False)
+        self.assertEqual(export_backup_data(self.db), evidence)
+        self.assertFalse((self.root / 'backup').exists())
+
+        def confirm(balances):
+            self.assertEqual(balances, {supplier: -600})
+            return True
+
+        self.assertTrue(initialize_database(self.db, confirm_supplier_balance_repair=confirm)[0])
+        self.assertEqual(self._supplier_balance(supplier), -600)
+        repaired = export_backup_data(self.db)
+        for table in evidence.keys() - {'suppliers', 'audit_events', 'operation_logs'}:
+            self.assertEqual(repaired[table], evidence[table], table)
+        self.assertEqual(repaired['audit_events'][:-1], evidence['audit_events'])
+        event = repaired['audit_events'][-1]
+        self.assertEqual(event['action'], 'historical_repair')
+        self.assertEqual(json.loads(event['before_json']), {'balance_cents': None})
+        self.assertEqual(json.loads(event['after_json']), {'balance_cents': -600})
+        backups = list((self.root / 'backup').glob('pre_historical_repair_*.db'))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(export_backup_data(backups[0]), evidence)
+        self.assertTrue(initialize_database(self.db)[0])
+        self.assertEqual(export_backup_data(self.db), repaired)
+
+    def test_missing_supplier_cache_repair_rolls_back_if_ap_disagrees_with_business(self):
+        supplier = self._legacy_supplier_missing_balance()
+        with transaction(self.db) as conn:
+            LedgerPostingService.post(
+                conn, entry_date=self.day, event_type='manual_adjustment',
+                source_type='diagnostic_fixture', source_id=supplier,
+                idempotency_key='diagnostic_fixture',
+                lines=[
+                    {'account_id': self.account, 'debit_cents': 100},
+                    {'account_code': 'AP', 'credit_cents': 100, 'supplier_id': supplier},
+                ],
+            )
+        evidence = export_backup_data(self.db)
+        with self.assertRaisesRegex(DatabaseRestoreError, 'SUPPLIER_BALANCE') as ctx:
+            initialize_database(self.db, confirm_supplier_balance_repair=lambda _: True)
+        self.assertTrue(ctx.exception.safety_backup.path.exists())
+        self.assertEqual(export_backup_data(self.db), evidence)
+
+    def test_read_only_workspace_browses_history_and_keeps_database_guarded(self):
+        from PyQt6.QtWidgets import QApplication, QMessageBox
+        from src.ui import startup_recovery
+
+        app = QApplication.instance() or QApplication([])
+        supplier = self._legacy_supplier_missing_balance()
+        before = export_backup_data(self.db)
+        with restrict_database_writes(self.db):
+            assessment = inspect_database_startup(self.db)
+            self.assertEqual(assessment.mode, StartupMode.READ_ONLY)
+            self.assertEqual([(issue.code, issue.entity_id) for issue in assessment.report.issues],
+                             [('CENTS_TYPE', supplier)])
+            window = startup_recovery.StartupRecoveryWindow(assessment)
+            self.assertIn('只读工作区', window.windowTitle())
+            self.assertFalse(window.repair_button.isHidden())
+            window.history.view.setCurrentIndex(3)
+            self.assertEqual(window.history.table.rowCount(), 1)
+            self.assertEqual(window.history.table.item(0, 6).text(), '3000')
+            window.history.view.setCurrentIndex(2)
+            self.assertEqual(window.history.table.rowCount(), 1)
+            window._copy_details()
+            self.assertIn('CENTS_TYPE', app.clipboard().text())
+            with patch.object(startup_recovery, 'export_dialog') as export:
+                window._export_diagnostics()
+                export.assert_called_once_with(window, focus_error=window.error_id)
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                pending = worker.submit(self.payments.record_supplier_payment,
+                                        supplier, 100, self.day, account_id=self.account)
+                with self.assertRaises(DatabaseWriteBlocked):
+                    pending.result()
+            with self.assertRaises(DatabaseWriteBlocked):
+                connect(self.db)
+            with self.assertRaises(DatabaseWriteBlocked):
+                copy_database(self.db, self.db)
+
+            with patch.object(startup_recovery, 'confirm_supplier_balance_repair', return_value=False):
+                window._repair()
+            self.assertEqual(export_backup_data(self.db), before)
+            with patch.object(startup_recovery, 'confirm_supplier_balance_repair', return_value=True), \
+                 patch.object(HistoricalRepairService, '_create_verified_backup', side_effect=OSError('备份目录不可写')), \
+                 patch.object(startup_recovery, 'error_dialog') as failed:
+                window._repair()
+                self.assertIn('备份目录不可写', failed.call_args.args[2])
+            self.assertEqual(export_backup_data(self.db), before)
+            with patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes), \
+                 patch.object(QMessageBox, 'information'):
+                window._repair()
+            self.assertEqual(self._supplier_balance(supplier), -600)
+            self.assertEqual(inspect_database_startup(self.db, allow_upgrade=False).mode, StartupMode.NORMAL)
+            with self.assertRaises(DatabaseWriteBlocked):
+                connect(self.db)
+            window.close()
+        self.assertTrue(initialize_database(self.db)[0])
+
+    def test_read_only_for_customer_cache_inventory_and_ledger_differences(self):
+        self._use_legacy_party_balances()
+        batch = self.stock.receive_batch(
+            product_id=self.product, purchase_price_cents=100, quantity=2,
+            date=self.day, settlement_mode='paid', account_id=self.account,
+        )
+        quote = self.order.create_quote(
+            batch_id=batch, customer_id=self.customer, quote_price_cents=200,
+            quote_quantity=1, quote_date=self.day,
+        )
+        with transaction(self.db) as conn:
+            conn.execute('UPDATE customers SET balance_cents=NULL WHERE id=?', (self.customer,))
+            conn.execute('UPDATE batches SET remaining=1 WHERE id=?', (batch,))
+            conn.execute('DELETE FROM ledger_lines WHERE id=(SELECT MAX(id) FROM ledger_lines)')
+        before = file_sha256(self.db)
+        assessment = inspect_database_startup(self.db)
+        self.assertEqual(assessment.mode, StartupMode.READ_ONLY)
+        self.assertTrue({'CENTS_TYPE', 'INVENTORY_BALANCE', 'LEDGER_UNBALANCED'}.issubset(
+            {issue.code for issue in assessment.report.issues}))
+        self.assertEqual(HistoricalRepairService(self.db).preview_missing_supplier_balances(), {})
+        self.assertEqual(file_sha256(self.db), before)
+        self.assertEqual(quote, export_backup_data(self.db)['quotes'][-1]['id'])
+
+    def test_recovery_for_corruption_foreign_key_newer_and_failed_migration(self):
+        corrupt = self.root / 'corrupt.db'
+        corrupt.write_bytes(b'not sqlite')
+        with closing(sqlite3.connect(self.db)) as conn:
+            conn.execute("INSERT INTO quotes(batch_id,quote_price_cents,quote_date) VALUES (99999,100,'2026-12-06')")
+            conn.commit()
+        future = self.root / 'future.db'
+        migrate_database(future)
+        with transaction(future) as conn:
+            conn.execute(f'PRAGMA user_version={SCHEMA_VERSION + 1}')
+        unrelated = self.root / 'other.db'
+        with closing(sqlite3.connect(unrelated)) as conn:
+            conn.execute('CREATE TABLE unrelated(id INTEGER)')
+        for path, detail in ((corrupt, 'database'), (self.db, '外键'), (future, 'schema'), (unrelated, '缺少 StockMate')):
+            with self.subTest(path=path.name):
+                before = file_sha256(path)
+                assessment = inspect_database_startup(path)
+                self.assertEqual(assessment.mode, StartupMode.RECOVERY)
+                self.assertIn(detail, str(assessment.error))
+                self.assertEqual(file_sha256(path), before)
+        before = file_sha256(self.db)
+        with patch('src.services.database_service.check_supported_schema', return_value=SCHEMA_VERSION - 1), \
+             patch('src.services.database_service.migrate_database', side_effect=DatabaseMigrationError('升级失败')):
+            assessment = inspect_database_startup(self.db)
+        self.assertEqual(assessment.mode, StartupMode.RECOVERY)
+        self.assertEqual(assessment.failed_stage, '数据库迁移')
+        self.assertEqual(str(assessment.error), '升级失败')
+        self.assertEqual(file_sha256(self.db), before)
+
+    def test_recovery_restore_keeps_guard_and_protects_future_database(self):
+        source = self.root / 'clean.db'
+        migrate_database(source)
+        healthy = inspect_database_startup(source)
+        self.assertEqual(healthy.mode, StartupMode.NORMAL)
+        with closing(sqlite3.connect(self.db)) as conn:
+            conn.execute("INSERT INTO quotes(batch_id,quote_price_cents,quote_date) VALUES (99999,100,'2026-12-06')")
+            conn.commit()
+        with restrict_database_writes(self.db):
+            self.assertEqual(inspect_database_startup(self.db).mode, StartupMode.RECOVERY)
+            restored = restore_database(source, self.db)
+            self.assertTrue(restored.safety_backup.path.is_file())
+            self.assertEqual(inspect_database_startup(self.db).mode, StartupMode.NORMAL)
+            with self.assertRaises(DatabaseWriteBlocked):
+                connect(self.db)
+        with transaction(self.db) as conn:
+            conn.execute(f'PRAGMA user_version={SCHEMA_VERSION + 1}')
+        before = file_sha256(self.db)
+        with self.assertRaisesRegex(DatabaseRestoreError, 'schema'):
+            restore_database(source, self.db)
+        self.assertEqual(file_sha256(self.db), before)
+
+    def test_main_routes_restricted_startup_without_constructing_business_window(self):
+        from src import main
+
+        supplier = self._legacy_supplier_missing_balance()
+        with patch.object(main, 'QApplication') as application, \
+             patch.object(main, 'get_database_path', return_value=self.db), \
+             patch.object(main, 'acquire', return_value=lambda: None), \
+             patch.object(main.sys, 'excepthook'), patch.object(main.sys, 'argv', ['stockmate']), \
+             patch.object(main.diagnostics, 'start'), patch.object(main, 'select_source', return_value=True), \
+             patch.object(main, 'MainWindow') as normal, patch.object(main, 'StartupRecoveryWindow') as restricted:
+            def run_restricted_event_loop():
+                with self.assertRaises(DatabaseWriteBlocked):
+                    connect(self.db)
+                return 0
+
+            application.return_value.exec.side_effect = run_restricted_event_loop
+            self.assertEqual(main.main(), 0)
+            normal.assert_not_called()
+            assessment = restricted.call_args.args[0]
+            self.assertEqual(assessment.mode, StartupMode.READ_ONLY)
+            self.assertEqual(assessment.report.issues[0].entity_id, supplier)
+            restricted.return_value.show.assert_called_once()
+
     def test_repeated_restore_and_startup_preserve_audit_and_ledger(self):
         self.stock.receive_batch(
             product_id=self.product, purchase_price_cents=100, quantity=1,

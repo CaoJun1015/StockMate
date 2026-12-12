@@ -490,6 +490,13 @@ def adjust_supplier_balance(
     )
 
 
+def restore_missing_supplier_balance(conn: sqlite3.Connection, supplier_id: int, balance_cents: int) -> None:
+    conn.execute(
+        "UPDATE suppliers SET balance_cents=? WHERE id=? AND balance_cents IS NULL",
+        (balance_cents, supplier_id),
+    )
+
+
 def adjust_customer_balance(
     conn: sqlite3.Connection,
     customer_id: int,
@@ -512,8 +519,8 @@ def insert_customer(
     default_tax_rate: float | None = None,
 ) -> int:
     cursor = conn.execute(
-        "INSERT INTO customers(name,wechat,qq,phone,note,default_tax_rate) "
-        "VALUES (?,?,?,?,?,?)",
+        "INSERT INTO customers(name,wechat,qq,phone,note,default_tax_rate,balance_cents) "
+        "VALUES (?,?,?,?,?,?,0)",
         (name, wechat, qq, phone, note, default_tax_rate),
     )
     return int(cursor.lastrowid)
@@ -547,7 +554,7 @@ def insert_supplier(
     note: str = "",
 ) -> int:
     cursor = conn.execute(
-        "INSERT INTO suppliers(name,wechat,qq,phone,note) VALUES (?,?,?,?,?)",
+        "INSERT INTO suppliers(name,wechat,qq,phone,note,balance_cents) VALUES (?,?,?,?,?,0)",
         (name, wechat, qq, phone, note),
     )
     return int(cursor.lastrowid)

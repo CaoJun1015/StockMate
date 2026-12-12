@@ -2,19 +2,26 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
 from src.models.connection import (
     BackupInfo,
+    DatabaseRestoreError,
+    _allow_database_maintenance,
+    connect,
     create_backup,
     database_version_and_integrity,
     file_sha256,
     transaction,
 )
+from src.models.finance_queries import get_missing_supplier_ledger_balances
 from src.models.finance_repository import get_historical_quote_cache
 from src.models.schema import SCHEMA_VERSION
-from src.models.repositories import audit, log_operation, update_quote_repair_cache
+from src.models.repositories import (
+    audit, log_operation, restore_missing_supplier_balance, update_quote_repair_cache,
+)
 from src.services.exceptions import DataConflictError, ValidationError
 from src.services.reconciliation_service import ReconciliationReport, ReconciliationService
 
@@ -75,7 +82,7 @@ class HistoricalRepairResult:
 
 
 class HistoricalRepairService:
-    """Repair only quote cache fields that can be recomputed from immutable evidence."""
+    """Repair only cache fields that can be recomputed from immutable evidence."""
 
     _MANUAL_CODES = {
         "CUSTOMER_PAYMENT_NET",
@@ -200,6 +207,42 @@ class HistoricalRepairService:
         version, integrity = database_version_and_integrity(backup.path)
         if version != SCHEMA_VERSION or integrity != "ok" or file_sha256(backup.path) != backup.sha256:
             raise DataConflictError("历史修复前安全备份验证失败")
+        return backup
+
+    def _missing_supplier_balances(self, conn) -> dict[int, int]:
+        report = ReconciliationService(self.db_path).run(conn=conn)
+        if any(issue.code != "CENTS_TYPE" or issue.entity_type != "suppliers" for issue in report.issues):
+            return {}
+        balances = get_missing_supplier_ledger_balances(conn)
+        if balances.keys() != {issue.entity_id for issue in report.issues}:
+            return {}
+        return balances
+
+    def preview_missing_supplier_balances(self) -> dict[int, int]:
+        with closing(connect(self.db_path, read_only=True)) as conn:
+            conn.execute("BEGIN")
+            return self._missing_supplier_balances(conn)
+
+    def apply_missing_supplier_balances(self, balances: dict[int, int]) -> BackupInfo:
+        if not balances:
+            raise ValidationError("没有可重算的供应商余额")
+        backup = self._create_verified_backup()
+        reason = "启动时确认按应付账本重算缺失的供应商余额"
+        try:
+            with _allow_database_maintenance(self.db_path), transaction(self.db_path) as conn:
+                if self._missing_supplier_balances(conn) != balances:
+                    raise DataConflictError("对账结果已变化，请重新启动并核对")
+                for supplier_id, balance_cents in balances.items():
+                    restore_missing_supplier_balance(conn, supplier_id, balance_cents)
+                    audit(conn, "suppliers", supplier_id, "historical_repair",
+                          before={"balance_cents": None}, after={"balance_cents": balance_cents},
+                          reason=reason)
+                    log_operation(conn, "历史异常修复", "suppliers", supplier_id, reason)
+                report = ReconciliationService(self.db_path).run(conn=conn)
+                if not report.is_clean:
+                    raise DataConflictError(report.format_text())
+        except Exception as exc:
+            raise DatabaseRestoreError(f"供应商余额修复未提交：\n{exc}", backup) from exc
         return backup
 
     def apply(self, plan: HistoricalRepairPlan, *, reason: str) -> HistoricalRepairResult:
