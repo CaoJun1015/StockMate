@@ -17,7 +17,8 @@ from src.models.connection import (
     _allow_database_maintenance,
 )
 from src.models.migrations import (
-    check_supported_schema, migrate_database, rebuild_import_history, verify_current_database,
+    NewerDatabaseError, check_supported_schema, migrate_database, rebuild_import_history,
+    verify_current_database,
 )
 from src.models.schema import SCHEMA_VERSION
 from src.models.repositories import require_empty_import_target
@@ -240,9 +241,13 @@ def apply_database_restore(prepared: PreparedRestore, db_path=None) -> RestoreIn
     target = Path(db_path or get_database_path()).expanduser().resolve()
     _require_clean_database(prepared.staged)
     existed = target.exists()
-    safety = None
     try:
         check_supported_schema(target)
+    except NewerDatabaseError as exc:
+        raise DatabaseRestoreError(f"目标库版本过高，禁止替换。\n{exc}") from exc
+    except Exception as exc:
+        raise DatabaseRestoreError(f"目标库版本检查失败，当前库未替换。\n{exc}") from exc
+    try:
         safety = create_backup(target, prefix="pre_restore", retain=False)
         if existed and safety is None:
             raise DatabaseRestoreError("无法创建恢复前安全备份")

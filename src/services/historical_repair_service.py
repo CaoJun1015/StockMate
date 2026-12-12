@@ -204,9 +204,12 @@ class HistoricalRepairService:
         backup = create_backup(self.db_path, prefix="pre_historical_repair", retain=False)
         if backup is None:
             raise DataConflictError("历史修复前安全备份失败：数据库文件不存在")
-        version, integrity = database_version_and_integrity(backup.path)
-        if version != SCHEMA_VERSION or integrity != "ok" or file_sha256(backup.path) != backup.sha256:
-            raise DataConflictError("历史修复前安全备份验证失败")
+        try:
+            version, integrity = database_version_and_integrity(backup.path)
+            if version != SCHEMA_VERSION or integrity != "ok" or file_sha256(backup.path) != backup.sha256:
+                raise ValueError("版本、完整性或 SHA-256 校验失败")
+        except Exception as exc:
+            raise DataConflictError(f"候选备份未通过验证（{backup.path}）。\n{exc}") from exc
         return backup
 
     def _missing_supplier_balances(self, conn) -> dict[int, int]:
@@ -226,8 +229,11 @@ class HistoricalRepairService:
     def apply_missing_supplier_balances(self, balances: dict[int, int]) -> BackupInfo:
         if not balances:
             raise ValidationError("没有可重算的供应商余额")
-        backup = self._create_verified_backup()
         reason = "启动时确认按应付账本重算缺失的供应商余额"
+        try:
+            backup = self._create_verified_backup()
+        except Exception as exc:
+            raise DatabaseRestoreError(f"供应商余额修复前安全备份失败。\n{exc}") from exc
         try:
             with _allow_database_maintenance(self.db_path), transaction(self.db_path) as conn:
                 if self._missing_supplier_balances(conn) != balances:

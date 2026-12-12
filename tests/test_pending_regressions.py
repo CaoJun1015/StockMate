@@ -736,6 +736,28 @@ class MigrationReconcileRestoreTests(_Base):
         self.assertTrue(initialize_database(self.db)[0])
         self.assertEqual(export_backup_data(self.db), repaired)
 
+    def test_supplier_repair_reports_backup_failure_with_only_verified_safety_backups(self):
+        supplier = self._legacy_supplier_missing_balance()
+        repair = HistoricalRepairService(self.db)
+        balances = {supplier: -600}
+        before = export_backup_data(self.db)
+        before_hash = file_sha256(self.db)
+        for failure in (OSError('备份目录不可写'), sqlite3.OperationalError('无法写入备份')):
+            with self.subTest(failure=type(failure).__name__):
+                with patch('src.services.historical_repair_service.create_backup', side_effect=failure):
+                    with self.assertRaisesRegex(DatabaseRestoreError, '修复前安全备份失败') as ctx:
+                        repair.apply_missing_supplier_balances(balances)
+                self.assertIs(ctx.exception.__cause__, failure)
+                self.assertIsNone(ctx.exception.safety_backup)
+        with patch('src.services.historical_repair_service.file_sha256', return_value='wrong digest'):
+            with self.assertRaisesRegex(DatabaseRestoreError, '候选备份未通过验证') as ctx:
+                repair.apply_missing_supplier_balances(balances)
+        candidate, = (self.root / 'backup').glob('pre_historical_repair_*.db')
+        self.assertIn(str(candidate), str(ctx.exception))
+        self.assertIsNone(ctx.exception.safety_backup)
+        self.assertEqual(file_sha256(self.db), before_hash)
+        self.assertEqual(export_backup_data(self.db), before)
+
     def test_missing_supplier_cache_repair_rolls_back_if_ap_disagrees_with_business(self):
         supplier = self._legacy_supplier_missing_balance()
         with transaction(self.db) as conn:
@@ -878,8 +900,11 @@ class MigrationReconcileRestoreTests(_Base):
         with transaction(self.db) as conn:
             conn.execute(f'PRAGMA user_version={SCHEMA_VERSION + 1}')
         before = file_sha256(self.db)
-        with self.assertRaisesRegex(DatabaseRestoreError, 'schema'):
-            restore_database(source, self.db)
+        with patch('src.services.database_service.create_backup') as backup:
+            with self.assertRaisesRegex(DatabaseRestoreError, '目标库版本过高，禁止替换') as ctx:
+                restore_database(source, self.db)
+            backup.assert_not_called()
+        self.assertIsNone(ctx.exception.safety_backup)
         self.assertEqual(file_sha256(self.db), before)
 
     def test_main_routes_restricted_startup_without_constructing_business_window(self):
