@@ -25,7 +25,7 @@ from PyQt6.QtGui import QAction, QClipboard, QColor
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 
 from src.services.database_service import (
-    StartupAssessment, StartupMode, finish_normal_startup, initialize_database, inspect_database_startup,
+    BackupStatus, StartupAssessment, StartupMode, finish_normal_startup, initialize_database, inspect_database_startup,
 )
 from src import diagnostics
 from src.instance_lock import acquire, InstanceBusy
@@ -34,6 +34,7 @@ from src.ui.startup_recovery import (
     StartupRecoveryWindow, confirm_supplier_balance_repair, restore_backup_interactively,
 )
 from src.ui.diagnostic_dialog import error_dialog, export_dialog, viewer
+from src.ui.data_center import DataCenter
 from src.ui.style import APP_STYLE
 from src.ui.dialogs import (
     ShipmentDialog, PaymentDialog, PaymentEditDialog, StatementDialog,
@@ -51,7 +52,6 @@ from src.ui.background_tasks import (
     has_background_tasks, write_text_atomically,
 )
 from src.models.connection import (
-    create_backup,
     get_backup_dir,
     get_app_path,
     get_data_dir,
@@ -74,14 +74,17 @@ from src.utils.remote_diagnose import search_diagnose, get_diagnose_tree, get_al
 # 主窗口
 # ============================================================
 class MainWindow(QMainWindow):
-    def __init__(self, *, startup_message=None):
+    def __init__(self, *, startup_message=None, regular_backup=None):
         super().__init__()
         self.setWindowTitle(APP_DISPLAY_NAME)
         self.setMinimumSize(1100, 700)
 
         # 初始化数据库（含自动备份 + 完整性检查）
+        self.db_path = get_database_path().resolve()
+        self.regular_backup = regular_backup or BackupStatus()
         if startup_message is None:
             _, startup_message = initialize_database(
+                backup_status=self.regular_backup,
                 confirm_supplier_balance_repair=lambda balances: confirm_supplier_balance_repair(self, balances),
             )
         self.backup_status = startup_message
@@ -224,7 +227,13 @@ class MainWindow(QMainWindow):
         self.status_bar = QStatusBar()
         self.setStatusBar(self.status_bar)
         self.status_label = QLabel(f"就绪 | {self.backup_status}")
+        self.status_label.setMinimumWidth(0)
+        self.status_label.setMaximumWidth(720)
         self.status_bar.addWidget(self.status_label)
+        self.data_button = QPushButton()
+        self.data_button.clicked.connect(self.on_data_center)
+        self.status_bar.addPermanentWidget(self.data_button)
+        self._update_data_button()
         self._build_data_safety_menu()
         self._build_about_menu()
 
@@ -242,6 +251,8 @@ class MainWindow(QMainWindow):
 
     def _build_data_safety_menu(self):
         data_menu = self.menuBar().addMenu("数据安全")
+        data_menu.addAction("数据管理中心…", self.on_data_center)
+        data_menu.addSeparator()
 
         reconcile_action = QAction("运行自动对账", self)
         reconcile_action.triggered.connect(self.on_reconcile_database)
@@ -287,9 +298,9 @@ class MainWindow(QMainWindow):
         else:
             build_status = "未记录"
         source_commit = metadata.get("source_commit", "未记录")
-        QMessageBox.information(
-            self,
-            "关于 StockMate",
+        box = QMessageBox(self)
+        box.setWindowTitle("关于 StockMate")
+        box.setText(
             f"应用名称：{APP_DISPLAY_NAME}\n"
             f"应用版本：{APP_VERSION}\n"
             f"schema 版本：{SCHEMA_VERSION}\n"
@@ -297,13 +308,35 @@ class MainWindow(QMainWindow):
             f"当前构建状态：{build_status}\n"
             f"构建提交：{source_commit}",
         )
+        center = box.addButton("数据管理中心…", QMessageBox.ButtonRole.ActionRole)
+        box.addButton(QMessageBox.StandardButton.Close)
+        box.exec()
+        if box.clickedButton() == center:
+            self.on_data_center()
+
+    def _update_data_button(self):
+        error = self.regular_backup.error
+        state = "备份失败" if error else getattr(self, "data_state", "数据正常")
+        self.data_button.setText(state + "  |  数据管理中心")
+        self.data_button.setToolTip(error or str(self.db_path))
+        self.data_button.setStyleSheet("font-weight:bold;color:#a33a12" if error else "")
+
+    def on_data_center(self):
+        dialog = DataCenter(self, self.db_path, status=self.regular_backup)
+        if dialog.exec() and dialog.restore_path:
+            path = dialog.restore_path
+            self._restore_backup(path, "json" if path.suffix.lower() == ".json" else "sqlite")
 
     def on_reconcile_database(self):
         try:
             report = ReconciliationService().run()
         except Exception as exc:
+            self.data_state = "对账未完成"
+            self._update_data_button()
             QMessageBox.critical(self, "对账失败", f"无法完成自动对账：\n{exc}")
             return
+        self.data_state = "数据正常" if report.is_clean else "账目待核对"
+        self._update_data_button()
         self.status_label.setText(
             "自动对账通过" if report.is_clean else f"自动对账发现 {len(report.issues)} 个问题"
         )
@@ -398,13 +431,12 @@ class MainWindow(QMainWindow):
 
     def on_create_database_backup(self):
         try:
-            backup = create_backup(get_database_path())
+            backup = self.regular_backup.run(self.db_path)
         except Exception as exc:
             QMessageBox.critical(self, "备份失败", str(exc))
             return
-        if backup is None:
-            QMessageBox.warning(self, "备份失败", "当前数据库文件不存在")
-            return
+        finally:
+            self._update_data_button()
         self.status_label.setText(f"备份成功：{backup.path.name}")
         QMessageBox.information(
             self,
@@ -429,11 +461,15 @@ class MainWindow(QMainWindow):
         central = self.centralWidget()
         central.setEnabled(False)
         self.menuBar().setEnabled(False)
+        self.data_button.setEnabled(False)
+        restored = False
         try:
-            restored = restore_backup_interactively(self, file_path, get_database_path(), backup_format=backup_format)
+            restored = restore_backup_interactively(self, file_path, self.db_path, backup_format=backup_format)
         finally:
-            central.setEnabled(True)
-            self.menuBar().setEnabled(True)
+            if not restored:
+                central.setEnabled(True)
+                self.menuBar().setEnabled(True)
+                self.data_button.setEnabled(True)
         if restored:
             QApplication.instance().quit()
 
@@ -680,7 +716,26 @@ def _run_restricted_startup(app, assessment):
     with restrict_database_writes(assessment.path):
         recovery = StartupRecoveryWindow(assessment)
         recovery.show()
-        return app.exec()
+        return _event_loop(app, recovery)
+
+
+def _event_loop(app, window):
+    result = app.exec()
+    if getattr(window, "restart_requested", False) is True:
+        app.restart_requested = True
+    return result
+
+
+def _restart():
+    import subprocess
+    command = [sys.executable]
+    env = os.environ.copy()
+    if getattr(sys, "frozen", False):
+        env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    else:
+        command.append(str(get_app_path() / "run.py"))
+    # Never replay trial creation or other one-shot launch arguments.
+    subprocess.Popen(command, env=env)
 
 
 def main():
@@ -691,13 +746,31 @@ def main():
     app.setStyle("Fusion")
     app.setStyleSheet(APP_STYLE)
     import atexit
+    release = None
     try:
         if sys.platform == "win32":
-            atexit.register(acquire())
+            release = acquire()
+            atexit.register(release)
     except (OSError, InstanceBusy) as exc:
         identity = diagnostics.handled(exc, "INSTANCE_BUSY" if isinstance(exc, InstanceBusy) else "LOCK_FAILED")
         error_dialog(None, "无法启动第二个实例", str(exc), identity)
         return 1
+    result = _open_workspace(app)
+    if getattr(app, "restart_requested", False) is True:
+        if diagnostics.session:
+            diagnostics.session.close()
+        if release:
+            atexit.unregister(release)
+            release()
+        try:
+            _restart()
+        except OSError as exc:
+            QMessageBox.warning(None, "无法自动重启", f"请手动重新打开 StockMate。\n{exc}")
+            return 1
+    return result
+
+
+def _open_workspace(app):
     path = get_database_path().resolve()
     creating_trial = "--create-trial" in sys.argv[1:]
     try:
@@ -716,7 +789,8 @@ def main():
         return _run_restricted_startup(app, assessment)
 
     try:
-        window = MainWindow(startup_message=finish_normal_startup(assessment))
+        status = BackupStatus()
+        window = MainWindow(startup_message=finish_normal_startup(assessment, status), regular_backup=status)
         if creating_trial:
             window.setWindowTitle(f"{APP_DISPLAY_NAME} · 旧库副本试用")
         if getattr(sys, "frozen", False):
@@ -732,7 +806,7 @@ def main():
         if QMessageBox.question(window, "上次记录不完整", "发现未正常结束的诊断会话。是否导出诊断包？",
                                 defaultButton=QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
             export_dialog(window)
-    return app.exec()
+    return _event_loop(app, window)
 
 
 if __name__ == "__main__":

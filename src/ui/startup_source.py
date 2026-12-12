@@ -11,6 +11,7 @@ from src import diagnostics
 from src.models.connection import connect, copy_database, get_app_path, get_database_path, database_version_and_integrity, file_sha256
 from src.models.migrations import NewerDatabaseError, check_supported_schema
 from src.models.schema import SCHEMA_VERSION
+from src.services.data_safety import candidate_paths
 from src.services.database_service import (
     apply_database_restore, create_trial_database, current_database_is_empty, database_source_summary,
     prepare_database_restore, require_unused_trial_target,
@@ -18,9 +19,7 @@ from src.services.database_service import (
 
 
 def _candidate_paths(target):
-    paths = [("标准目录", target), ("程序旁 data", get_app_path() / "data/diaohuo.db")]
-    if os.environ.get("DIAOHUO_DATA_DIR"):
-        paths.append(("历史环境变量", Path(os.environ["DIAOHUO_DATA_DIR"]) / "diaohuo.db"))
+    paths = candidate_paths(target, get_app_path())
     found = {}
     for label, path in paths:
         path = path.resolve()
@@ -116,7 +115,10 @@ def select_source():
                 raise ValueError("旧库快照完整性检查失败")
             with prepare_database_restore(backup, target) as prepared:
                 text = (f"旧库：{source}\n验证备份：{backup}\nSHA-256：{file_sha256(backup)}\n"
-                        f"{prepared.report.format_text()}\n整库切换到：{target}\n已有目标库会先备份。继续？")
+                        f"当前：{database_source_summary(target) if target.exists() else '将新建数据库'}\n"
+                        f"切换后：{database_source_summary(prepared.staged)}\n"
+                        f"隔离升级和对账通过，未逐笔比较，数量相同也可能内容不同。\n"
+                        f"整库切换到：{target}\n已有目标库会先备份，切换不会合并数据。继续？")
                 if QMessageBox.question(None, "确认整库切换", text, defaultButton=QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
                     return False
                 apply_database_restore(prepared, target)

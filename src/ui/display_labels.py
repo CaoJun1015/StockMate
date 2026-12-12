@@ -3,6 +3,33 @@
 from __future__ import annotations
 
 
+EVENT_LABELS = {
+    "opening_funds": "期初资金",
+    "opening_receivable": "期初应收",
+    "opening_payable": "期初应付",
+    "opening_inventory": "期初库存",
+    "inventory_receipt": "采购入库",
+    "sales_shipment": "销售出库",
+    "customer_receipt": "客户收款",
+    "supplier_payment": "供应商付款",
+    "manual_income": "其他收入",
+    "manual_expense": "日常费用",
+    "account_transfer": "账户转账",
+    "funds_adjustment": "资金调整",
+    "sales_return": "销售退货",
+    "purchase_return": "采购退货",
+}
+
+
+def event_label(kind):
+    if kind == "account_opening":
+        return "资金账户期初"
+    if isinstance(kind, str) and kind.endswith("_reversal"):
+        base = kind.removesuffix("_reversal")
+        return EVENT_LABELS.get(base, base) + "冲销"
+    return EVENT_LABELS.get(kind, kind)
+
+
 # value: (business label, ID noun).  A None ID noun intentionally hides an
 # implementation token such as the UUID used by manual journal entries.
 SOURCE_LABELS: dict[str, tuple[str, str | None]] = {

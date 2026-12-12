@@ -54,28 +54,10 @@ from src.ui.finance_dialogs import (
     PaymentEditDialog,
     TransferDialog,
 )
-from src.ui.display_labels import format_source_label
+from src.ui.display_labels import EVENT_LABELS, format_source_label
 from src.ui.utils import NumericTableWidgetItem, refreshing_table
 from src.utils.excel_export import export_finance_to_excel
 from src.utils.money import format_yuan, yuan_to_cents
-
-
-EVENT_LABELS = {
-    "opening_funds": "期初资金",
-    "opening_receivable": "期初应收",
-    "opening_payable": "期初应付",
-    "opening_inventory": "期初库存",
-    "inventory_receipt": "采购入库",
-    "sales_shipment": "销售出库",
-    "customer_receipt": "客户收款",
-    "supplier_payment": "供应商付款",
-    "manual_income": "其他收入",
-    "manual_expense": "日常费用",
-    "account_transfer": "账户转账",
-    "funds_adjustment": "资金调整",
-    "sales_return": "销售退货",
-    "purchase_return": "采购退货",
-}
 
 
 class FinanceTab(QWidget):

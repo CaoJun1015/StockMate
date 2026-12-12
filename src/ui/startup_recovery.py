@@ -2,31 +2,42 @@
 
 from pathlib import Path
 
-from PyQt6.QtCore import QRegularExpression
+from PyQt6.QtCore import QRegularExpression, Qt
 from PyQt6.QtGui import QRegularExpressionValidator
 from PyQt6.QtWidgets import (
-    QAbstractItemView, QApplication, QComboBox, QDialog, QFileDialog, QHBoxLayout,
+    QAbstractItemView, QApplication, QComboBox, QDialog, QHBoxLayout,
     QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QTableWidget,
     QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from src import diagnostics
-from src.models.connection import DatabaseRestoreError
+from src.models.connection import DatabaseRestoreError, restrict_database_writes, get_database_path
+from src.models.database_overview import supplier_names
 from src.models.migrations import DatabaseMigrationError, NewerDatabaseError
 from src.models.startup_history import read_startup_history
 from src.services.database_service import (
-    StartupMode, apply_database_restore, inspect_database_startup, prepare_database_restore,
+    StartupMode, RestoreRollbackError, apply_database_restore, inspect_database_startup, prepare_database_restore,
 )
 from src.services.historical_repair_service import HistoricalRepairService
 from src.ui.background_tasks import has_background_tasks
 from src.ui.diagnostic_dialog import error_dialog, export_dialog
-from src.ui.display_labels import OBJECT_LABELS
+from src.ui.data_center import DataCenter, RestoreComparison
+from src.ui.display_labels import event_label, format_source_label
+from src.utils.money import format_yuan
 from src.version import APP_DISPLAY_NAME
 
 
+def repair_preview(path, balances):
+    names = supplier_names(path, balances)
+    lines = []
+    for number, cents in balances.items():
+        label = "应付" if cents > 0 else "预付或待退" if cents < 0 else "已结清"
+        lines.append(f"{names.get(number, '供应商')}（#{number}）   缺失 → {label} {format_yuan(abs(cents), decimals=2)}")
+    return "\n".join(lines)
+
+
 def confirm_supplier_balance_repair(parent, balances: dict[int, int]) -> bool:
-    preview = "\n".join(f"供应商 #{supplier_id}  系统应付余额 {balance_cents} 分"
-                        for supplier_id, balance_cents in balances.items())
+    preview = repair_preview(getattr(parent, "db_path", None) or get_database_path(), balances)
     return QMessageBox.question(
         parent, "修复供应商余额",
         "旧库中以下供应商的余额为空。确认后将先创建安全备份，再按应付账本重算余额。"
@@ -35,30 +46,53 @@ def confirm_supplier_balance_repair(parent, balances: dict[int, int]) -> bool:
     ) == QMessageBox.StandardButton.Yes
 
 
+def offer_restart(parent, message):
+    parent.restart_requested = QMessageBox.question(
+        parent, "重新启动 StockMate", message + "\n\n立即重新启动并重新检查数据？选择“否”将退出程序。",
+        defaultButton=QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes
+
+
 def restore_backup_interactively(parent, file_path, db_path, *, backup_format="sqlite") -> bool:
+    """Return True only when the caller must exit (success or failed rollback)."""
+    if has_background_tasks(parent):
+        QMessageBox.information(parent, "任务进行中", "请等当前导出完成后再恢复。")
+        return False
+    result = None
     try:
-        with prepare_database_restore(file_path, db_path, backup_format=backup_format) as prepared:
-            counts = prepared.report.metrics.get("table_counts", {})
-            summary = "、".join(f"{OBJECT_LABELS.get(name, name)} {count}" for name, count in counts.items())
-            reply = QMessageBox.question(
-                parent, "确认完整替换恢复",
-                f"备份已通过升级、完整性与业务对账。\n备份 {prepared.source}\n目标 {db_path}\n{summary}\n\n"
-                "恢复会完整替换当前数据库。程序将先创建安全备份，恢复成功后退出。确定继续？",
-                defaultButton=QMessageBox.StandardButton.No,
-            )
-            if reply != QMessageBox.StandardButton.Yes:
+        status = getattr(parent, "regular_backup", None)
+        backup = status.last_success if status else None
+        expected = backup.sha256 if backup and backup.path == Path(file_path).resolve() else None
+        with restrict_database_writes(db_path), prepare_database_restore(
+                file_path, db_path, backup_format=backup_format, expected_digest=expected) as prepared:
+            dialog = RestoreComparison(parent, prepared, recovery=isinstance(parent, StartupRecoveryWindow))
+            dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            if dialog.exec() != QDialog.DialogCode.Accepted:
                 return False
             result = apply_database_restore(prepared, db_path)
-    except DatabaseRestoreError as exc:
-        safety = str(exc.safety_backup.path) if exc.safety_backup else "未生成"
+    except Exception as exc:
+        if result is not None:
+            diagnostics.handled(exc)
+            QMessageBox.warning(parent, "已恢复，程序将退出", "替换和复核已完成，但未能清理临时文件。请重新启动。")
+            return True
+        backup = getattr(exc, "safety_backup", None)
+        safety = str(backup.path) if backup else "无已验证备份"
+        if isinstance(exc, RestoreRollbackError):
+            diagnostics.handled(exc)
+            QMessageBox.critical(parent, "回滚失败，程序将退出", f"{exc}\n安全备份：{safety}")
+            return True
         error_dialog(parent, "恢复失败", f"{exc}\n\n安全备份：{safety}", diagnostics.handled(exc))
         return False
     safety = str(result.safety_backup.path) if result.safety_backup else "原数据库不存在"
-    QMessageBox.information(parent, "恢复成功", f"已完整恢复备份。\n安全备份：{safety}\n请重新启动 StockMate。")
+    offer_restart(parent, f"已完整恢复备份并通过复核。\n安全备份：{safety}")
     return True
 
 
 class StartupHistory(QWidget):
+    _TYPES = {
+        "receivable": "客户收款", "payable": "供应商付款", "payment": "收付款", "reversal": "冲销",
+        "purchase_receipt": "采购入库", "sales_shipment": "销售出库", "sales_return": "销售退货",
+        "purchase_return": "采购退货", "migration_adjustment": "历史迁移",
+    }
     _VIEWS = (
         ("历史报价", "quotes", ("报价编号", "日期", "客户编号", "客户", "批次", "数量", "单价（分）", "删除时间")),
         ("出库记录", "shipments", ("出库编号", "日期", "报价编号", "数量", "销售额（分）", "成本（分）", "凭证编号")),
@@ -91,6 +125,7 @@ class StartupHistory(QWidget):
         self.table = QTableWidget()
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setWordWrap(False)
+        self.table.setStyleSheet("QTableWidget::item { padding: 0 6px; }")
         self.table.verticalHeader().setVisible(False)
         layout.addWidget(self.table, 1)
         pages = QHBoxLayout()
@@ -139,6 +174,12 @@ class StartupHistory(QWidget):
             for column_index, value in enumerate(row):
                 if columns[column_index].endswith("（分）") and value is not None and not isinstance(value, int):
                     value = "待核对"
+                elif kind == "ledger" and column_index == 2:
+                    value = event_label(value)
+                elif kind == "ledger" and column_index == 6 and isinstance(value, str):
+                    value = format_source_label(value)
+                elif columns[column_index] in ("类型", "记录类别"):
+                    value = self._TYPES.get(value, value)
                 self.table.setItem(row_index, column_index, QTableWidgetItem("—" if value is None else str(value)))
         self.page = page
         self.table.resizeColumnsToContents()
@@ -156,16 +197,24 @@ class StartupRecoveryWindow(QDialog):
         self.resize(900, 660)
         layout = QVBoxLayout(self)
         self.heading = QLabel()
+        self.heading.setTextFormat(Qt.TextFormat.PlainText)
+        self.heading.setStyleSheet("font-weight:bold;font-size:15px")
         self.heading.setWordWrap(True)
         layout.addWidget(self.heading)
+        self.summary = QPlainTextEdit()
+        self.summary.setReadOnly(True)
+        self.summary.setMaximumHeight(108)
+        layout.addWidget(self.summary)
+        toggle = QPushButton("查看 / 收起技术详情")
+        toggle.setCheckable(True)
+        layout.addWidget(toggle)
         self.details = QPlainTextEdit()
         self.details.setReadOnly(True)
+        self.details.hide()
+        toggle.toggled.connect(self.details.setVisible)
         layout.addWidget(self.details, 1)
         self.history = StartupHistory(self.db_path, self)
         layout.addWidget(self.history, 3)
-        self.backups = QComboBox()
-        self.backups.setToolTip("在业务库的 backup 目录中发现的文件，恢复前会完整验证")
-        layout.addWidget(self.backups)
         controls = QHBoxLayout()
         layout.addLayout(controls)
         for label, handler in (
@@ -175,10 +224,13 @@ class StartupRecoveryWindow(QDialog):
             button = QPushButton(label)
             button.clicked.connect(handler)
             controls.addWidget(button)
-        self.repair_button = QPushButton("修复供应商余额…")
+        self.center_button = QPushButton("数据管理中心（只读）")
+        self.center_button.clicked.connect(lambda: DataCenter(self, self.db_path, readonly=True).exec())
+        controls.addWidget(self.center_button)
+        self.repair_button = QPushButton("备份并修复…")
         self.repair_button.clicked.connect(self._repair)
         controls.addWidget(self.repair_button)
-        self.restore_button = QPushButton("预检并恢复备份…")
+        self.restore_button = QPushButton("历史备份与恢复预检…")
         self.restore_button.clicked.connect(self._restore)
         controls.addWidget(self.restore_button)
         controls.addStretch()
@@ -194,12 +246,13 @@ class StartupRecoveryWindow(QDialog):
         self.assessment = assessment
         read_only = assessment.mode is StartupMode.READ_ONLY
         self.history.setVisible(read_only)
-        self.backups.setVisible(not read_only)
+        self.center_button.setVisible(read_only)
         self.restore_button.setVisible(not read_only)
         self.repair_button.hide()
         if read_only:
             self.setWindowTitle(f"{APP_DISPLAY_NAME} · 只读工作区")
-            self.heading.setText("业务对账发现差异，当前可查历史记录。余额、库存汇总和派生报表待核对。")
+            self.heading.setText("需要处理 · 业务对账发现差异。可以继续查看历史，暂时不能新增或修改业务。")
+            self.summary.setPlainText(f"当前业务库：{self.db_path}\n余额、库存汇总和报表暂停展示。请核对原始凭证或导出诊断包。")
             report = assessment.report
             issue_error = DatabaseRestoreError("启动业务对账发现差异")
             self.error_id = diagnostics.handled(issue_error)
@@ -209,6 +262,11 @@ class StartupRecoveryWindow(QDialog):
             if all(issue.code == "CENTS_TYPE" and issue.entity_type == "suppliers" for issue in report.issues):
                 try:
                     balances = HistoricalRepairService(self.db_path).preview_missing_supplier_balances()
+                    if balances:
+                        preview = repair_preview(self.db_path, balances)
+                        self.heading.setText(f"可修复 · {len(balances)} 位供应商的应付余额记录不完整。"
+                                             "可以继续只读查看，暂时不能新增或修改业务。")
+                        self.summary.setPlainText("系统可按应付账本重算，修复前会先备份。\n" + preview)
                 except Exception as exc:
                     diagnostics.handled(exc)
                 else:
@@ -216,11 +274,12 @@ class StartupRecoveryWindow(QDialog):
             return
 
         self.setWindowTitle(f"{APP_DISPLAY_NAME} · 数据恢复")
-        self.heading.setText("启动检查未通过。可查看问题、导出诊断或预检备份。")
+        self.heading.setText(f"需要处理 · {assessment.failed_stage}未通过。已暂停业务，请导出诊断或预检备份。")
         error = assessment.error
         code = "UNEXPECTED_EXCEPTION"
         if isinstance(error, NewerDatabaseError):
             code = "DB_VERSION_NEWER"
+            self.heading.setText("数据库由更高版本的程序使用。请安装支持该数据库的新版 StockMate，本版本不能写入或替换。")
             self.restore_button.hide()
         elif isinstance(error, DatabaseMigrationError):
             code = "DB_MIGRATION_FAILED"
@@ -231,21 +290,10 @@ class StartupRecoveryWindow(QDialog):
             lines.append(f"安全备份 {backup.path}")
         if rollback := getattr(error, "rollback_status", None):
             lines.append(f"回滚结果 {rollback}")
+        self.summary.setPlainText("\n".join([lines[0], *lines[3:]]))
         if self.error_id:
             lines.append(f"错误编号 {self.error_id[:8]}")
         self.details.setPlainText("\n".join(lines))
-        self._list_backups()
-
-    def _list_backups(self):
-        self.backups.clear()
-        self.backups.addItem("手动选择 SQLite 备份…", None)
-        try:
-            paths = sorted((self.db_path.parent / "backup").glob("*.db"), reverse=True)
-            for path in paths:
-                if path.is_file():
-                    self.backups.addItem(path.name, str(path))
-        except OSError:
-            self.backups.setToolTip("无法列出备份目录。可以手动选择备份文件。")
 
     def _copy_details(self):
         QApplication.clipboard().setText(self.details.toPlainText())
@@ -256,12 +304,15 @@ class StartupRecoveryWindow(QDialog):
     def _recheck(self):
         assessment = inspect_database_startup(self.db_path, allow_upgrade=False)
         if assessment.mode is StartupMode.NORMAL:
-            QMessageBox.information(self, "对账通过", "请重新启动 StockMate 进入正常模式。")
+            offer_restart(self, "对账通过。")
             self.accept()
         else:
             self._display(assessment)
 
     def _repair(self):
+        if has_background_tasks(self):
+            QMessageBox.information(self, "任务进行中", "请等待诊断导出完成后再修复。")
+            return
         repair = HistoricalRepairService(self.db_path)
         try:
             balances = repair.preview_missing_supplier_balances()
@@ -276,15 +327,15 @@ class StartupRecoveryWindow(QDialog):
             details = str(exc) + (f"\n安全备份 {backup.path}" if backup else "")
             error_dialog(self, "供应商余额修复失败", details, diagnostics.handled(exc))
             return
-        QMessageBox.information(self, "对账通过", f"安全备份 {backup.path}\n请重新启动 StockMate 进入正常模式。")
+        numbers = "、".join(f"#{number}" for number in balances)
+        offer_restart(self, f"供应商 {numbers} 余额已修复，全量对账通过。\n安全备份 {backup.path}")
         self.accept()
 
     def _restore(self):
-        file_path = self.backups.currentData()
-        if not file_path:
-            file_path, _ = QFileDialog.getOpenFileName(
-                self, "选择 SQLite 数据库备份", str(self.db_path.parent / "backup"),
-                "SQLite 数据库 (*.db);;所有文件 (*.*)",
-            )
-        if file_path and restore_backup_interactively(self, Path(file_path), self.db_path):
+        picker = DataCenter(self, self.db_path, recovery=True)
+        if not picker.exec() or not picker.restore_path:
+            return
+        path = picker.restore_path
+        fmt = "json" if path.suffix.lower() == ".json" else "sqlite"
+        if restore_backup_interactively(self, path, self.db_path, backup_format=fmt):
             self.accept()

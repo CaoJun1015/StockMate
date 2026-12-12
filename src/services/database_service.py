@@ -13,14 +13,16 @@ import os
 from src.diagnostics import phase
 from src.models.connection import (
     create_backup, get_database_path, transaction, copy_database, connect,
-    database_version_and_integrity, file_sha256, BackupInfo, DatabaseRestoreError, RestoreInfo,
-    _allow_database_maintenance,
+    database_version_and_integrity, BackupInfo, DatabaseRestoreError, RestoreInfo,
+    _allow_database_maintenance, restrict_database_writes,
 )
+from src.services.data_safety import SnapshotState, file_state, check_backup_file, previous_regular_backup
 from src.models.migrations import (
     NewerDatabaseError, check_supported_schema, migrate_database, rebuild_import_history,
     verify_current_database,
 )
 from src.models.schema import SCHEMA_VERSION
+from src.models.database_overview import read_overview
 from src.models.repositories import require_empty_import_target
 from src.services.historical_repair_service import HistoricalRepairService
 from src.services.reconciliation_service import (
@@ -34,11 +36,11 @@ def reconcile_database(db_path=None) -> ReconciliationReport:
 
 
 def database_source_summary(path):
-    with closing(connect(path, read_only=True)) as conn:
-        version = conn.execute("PRAGMA user_version").fetchone()[0]
-        counts = conn.execute("SELECT (SELECT count(*) FROM products), "
-                              "(SELECT count(*) FROM batches), (SELECT count(*) FROM quotes)").fetchone()
-    return f"schema {version} · 机型 {counts[0]} / 批次 {counts[1]} / 报价 {counts[2]}"
+    info = read_overview(path)
+    if None in (info.products, info.batches, info.quotes):
+        return info.error or "无法读取业务摘要"
+    return (f"schema {info.version} · 机型 {info.products} / 批次 {info.batches} / 报价 {info.quotes}"
+            f" · 最近业务日期 {info.latest or '未知'}")
 
 
 def current_database_is_empty(path):
@@ -99,14 +101,36 @@ def inspect_database_startup(db_path=None, *, allow_upgrade=True) -> StartupAsse
     return StartupAssessment(mode, path, report, migration_backup)
 
 
-def finish_normal_startup(assessment: StartupAssessment) -> str:
+@dataclass
+class BackupStatus:
+    last_success: BackupInfo | None = None
+    error: str = ""
+    prior_verified: BackupInfo | None = None
+
+    def run(self, path):
+        try:
+            backup = create_backup(path)
+            if backup is None:
+                raise FileNotFoundError("当前数据库文件不存在")
+        except Exception as exc:
+            self.error = str(exc) or type(exc).__name__
+            if not self.last_success and not self.prior_verified:
+                self.prior_verified = previous_regular_backup(path)
+            raise
+        self.last_success = backup
+        self.error = ""
+        return backup
+
+
+def finish_normal_startup(assessment: StartupAssessment, status=None) -> str:
     if assessment.mode is not StartupMode.NORMAL:
         raise DatabaseRestoreError("业务库尚未通过启动对账")
-    return _backup_startup(assessment.path, assessment.migration_backup, "自动对账通过")
+    return _backup_startup(assessment.path, assessment.migration_backup, "自动对账通过", status)
 
 
 def initialize_database(
     db_path=None, *, confirm_supplier_balance_repair: Callable[[dict[int, int]], bool] | None = None,
+    backup_status=None,
 ) -> tuple[bool, str]:
     path = Path(db_path or get_database_path())
     migration_backup = migrate_database(path)
@@ -119,17 +143,13 @@ def initialize_database(
             raise DatabaseRestoreError("启动对账失败，请核实业务库后重试。\n" + report.format_text())
         backup = repair.apply_missing_supplier_balances(balances)
         reconciliation_note = f"供应商余额已重算，自动对账通过；修复前备份: {backup.path.name}"
-    return True, _backup_startup(path, migration_backup, reconciliation_note)
+    return True, _backup_startup(path, migration_backup, reconciliation_note, backup_status)
 
 
-def _backup_startup(path, migration_backup, reconciliation_note):
+def _backup_startup(path, migration_backup, reconciliation_note, status=None):
     try:
-        regular_backup = create_backup(path)
-        backup_note = (
-            f"备份成功: {regular_backup.path.name}"
-            if regular_backup
-            else "数据库文件不存在，跳过备份"
-        )
+        regular_backup = (status or BackupStatus()).run(path)
+        backup_note = f"备份成功: {regular_backup.path.name}"
     except Exception as exc:
         backup_note = f"备份失败: {exc}"
     migration_note = (
@@ -165,30 +185,43 @@ class PreparedRestore:
     staged: Path
     report: ReconciliationReport
     sha256: str
+    target: Path
+    states: tuple[SnapshotState, SnapshotState, SnapshotState]
+
+    def require_unchanged(self, target):
+        if target != self.target or self.states != tuple(file_state(p) for p in (self.source, self.staged, target)):
+            raise DatabaseRestoreError("备份、预检副本或当前库已变化，请重新预检并确认。")
 
 
 def _require_clean_database(path):
     version, integrity = database_version_and_integrity(path)
     if version != SCHEMA_VERSION or integrity != "ok":
         raise DatabaseRestoreError("恢复库版本或完整性检查失败")
-    report = reconcile_database(path)
+    with closing(connect(path, read_only=True)) as conn:
+        conn.execute("BEGIN")
+        verify_current_database(conn)
+        report = ReconciliationService(path).run(conn=conn)
     if not report.is_clean:
         raise DatabaseRestoreError("恢复被阻止，当前库未替换。请先核对备份异常：\n" + report.format_text())
     return report
 
 
 @contextmanager
-def prepare_database_restore(backup_path, db_path=None, *, backup_format="sqlite", expected_schema=None):
+def prepare_database_restore(backup_path, db_path=None, *, backup_format="sqlite", expected_schema=None,
+                             expected_digest=None):
     """Validate a private snapshot before presenting any destructive confirmation."""
     source = Path(backup_path).expanduser().resolve()
     target = Path(db_path or get_database_path()).expanduser().resolve()
-    if source == target:
+    if source == target or (source.is_file() and target.is_file() and source.samefile(target)):
         raise DatabaseRestoreError("备份文件不能与当前生产库相同")
     if not source.is_file():
         raise DatabaseRestoreError(f"备份文件不存在: {source}")
     with TemporaryDirectory(prefix="diaohuo-restore-") as folder:
         staged = Path(folder) / "prepared.db"
         try:
+            initial = file_state(source)
+            if not initial.main or (expected_digest and (initial.main.sha256 != expected_digest or initial.wal)):
+                raise DatabaseRestoreError("所选备份与生成时的摘要不一致，请核对文件。")
             if backup_format == "json":
                 import_json_into_empty_database(source, staged)
             elif backup_format == "sqlite":
@@ -204,7 +237,10 @@ def prepare_database_restore(backup_path, db_path=None, *, backup_format="sqlite
             else:
                 raise ValueError("不支持的备份类型")
             report = _require_clean_database(staged)
-            prepared = PreparedRestore(source, staged, report, file_sha256(source))
+            if initial != file_state(source):
+                raise DatabaseRestoreError("备份在预检期间已变化，请重新选择。")
+            prepared = PreparedRestore(source, staged, report, initial.main.sha256, target,
+                                       (initial, file_state(staged), file_state(target)))
         except DatabaseRestoreError:
             raise
         except Exception as exc:
@@ -235,11 +271,23 @@ def create_trial_database(prepared: PreparedRestore, target: Path) -> None:
             os.link(ready, target)
 
 
+class RestoreRollbackError(DatabaseRestoreError):
+    """The UI must exit without resuming business operations."""
+
+
 @phase("restore")
 def apply_database_restore(prepared: PreparedRestore, db_path=None) -> RestoreInfo:
-    """Caller suspends UI writes; only a validated staging copy can be applied."""
+    """Bind the user's confirmation to the exact source, staging copy and target."""
     target = Path(db_path or get_database_path()).expanduser().resolve()
-    _require_clean_database(prepared.staged)
+    with restrict_database_writes(target):
+        return _apply_checked_restore(prepared, target)
+
+
+def _apply_checked_restore(prepared: PreparedRestore, target: Path) -> RestoreInfo:
+    try:
+        _require_clean_database(prepared.staged)
+    except Exception as exc:
+        raise DatabaseRestoreError(f"预检副本复核失败，当前库未替换：{exc}") from exc
     existed = target.exists()
     try:
         check_supported_schema(target)
@@ -247,12 +295,19 @@ def apply_database_restore(prepared: PreparedRestore, db_path=None) -> RestoreIn
         raise DatabaseRestoreError(f"目标库版本过高，禁止替换。\n{exc}") from exc
     except Exception as exc:
         raise DatabaseRestoreError(f"目标库版本检查失败，当前库未替换。\n{exc}") from exc
+    safety = None
     try:
+        prepared.require_unchanged(target)
         safety = create_backup(target, prefix="pre_restore", retain=False)
         if existed and safety is None:
             raise DatabaseRestoreError("无法创建恢复前安全备份")
+        if safety:
+            check_backup_file(safety.path, safety.sha256)
+        prepared.require_unchanged(target)
+    except DatabaseRestoreError as exc:
+        raise DatabaseRestoreError(str(exc), safety) from exc
     except Exception as exc:
-        raise DatabaseRestoreError(f"恢复前备份失败，当前库未替换：{exc}") from exc
+        raise DatabaseRestoreError(f"恢复前备份失败，当前库未替换：{exc}", safety) from exc
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         with _allow_database_maintenance(target):
@@ -261,17 +316,20 @@ def apply_database_restore(prepared: PreparedRestore, db_path=None) -> RestoreIn
     except Exception as exc:
         if safety:
             try:
-                if file_sha256(safety.path) != safety.sha256:
-                    raise ValueError("安全备份摘要发生变化")
+                check_backup_file(safety.path, safety.sha256)
                 with _allow_database_maintenance(target):
                     copy_database(safety.path, target)
                 if database_version_and_integrity(target)[1] != "ok":
                     raise ValueError("安全备份回滚完整性检查失败")
             except Exception as rollback:
-                raise DatabaseRestoreError(f"恢复失败且回滚失败：{exc}；{rollback}", safety) from exc
+                raise RestoreRollbackError(f"恢复失败且回滚失败，停止使用并联系支持：{exc}；{rollback}", safety) from exc
         elif not existed:
-            for path in (target, Path(str(target) + "-wal"), Path(str(target) + "-shm")):
-                path.unlink(missing_ok=True)
+            try:
+                for path in (target, Path(str(target) + "-wal"), Path(str(target) + "-shm")):
+                    path.unlink(missing_ok=True)
+            except OSError as rollback:
+                raise RestoreRollbackError(f"原目标不存在，清理失败，请联系支持：{rollback}") from exc
+            raise DatabaseRestoreError(f"恢复失败，原目标不存在，已清理本次新建文件：{exc}") from exc
         raise DatabaseRestoreError(f"恢复失败，已还原恢复前状态：{exc}", safety) from exc
     return RestoreInfo(prepared.source, prepared.sha256, safety)
 
