@@ -31,7 +31,7 @@ from src import diagnostics
 from src.instance_lock import acquire, InstanceBusy
 from src.ui.startup_source import select_source, select_trial_backup
 from src.ui.startup_recovery import (
-    StartupRecoveryWindow, confirm_supplier_balance_repair, restore_backup_interactively,
+    StartupRecoveryWindow, confirm_supplier_balance_repair, restore_backup_interactively, review_and_repair,
 )
 from src.ui.diagnostic_dialog import error_dialog, export_dialog, viewer
 from src.ui.data_center import DataCenter
@@ -262,7 +262,7 @@ class MainWindow(QMainWindow):
         export_reconcile_action.triggered.connect(self.on_export_reconciliation_report)
         data_menu.addAction(export_reconcile_action)
 
-        historical_repair_action = QAction("核对历史异常并修复…", self)
+        historical_repair_action = QAction("数据健康与修复中心…", self)
         historical_repair_action.triggered.connect(self.on_repair_historical_anomalies)
         data_menu.addAction(historical_repair_action)
 
@@ -323,7 +323,11 @@ class MainWindow(QMainWindow):
 
     def on_data_center(self):
         dialog = DataCenter(self, self.db_path, status=self.regular_backup)
-        if dialog.exec() and dialog.restore_path:
+        if not dialog.exec():
+            return
+        if dialog.review_requested:
+            self.on_repair_historical_anomalies()
+        elif dialog.restore_path:
             path = dialog.restore_path
             self._restore_backup(path, "json" if path.suffix.lower() == ".json" else "sqlite")
 
@@ -370,7 +374,7 @@ class MainWindow(QMainWindow):
         QMessageBox.information(self, "导出成功", f"对账报告已保存：\n{output_path}")
 
     def _historical_repair_plan(self):
-        return HistoricalRepairService(get_database_path()).audit()
+        return HistoricalRepairService(self.db_path).audit()
 
     def on_export_historical_anomalies(self):
         try:
@@ -399,35 +403,12 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.critical(self, "核对失败", str(exc))
             return
-        preview = plan.format_text()
-        if not plan.repairable:
-            QMessageBox.warning(self, "历史异常核对（只读）", preview + "\n\n没有证据充分的自动修复项，请导出后人工核对。")
-            return
-        answer = QMessageBox.question(
-            self,
-            "确认历史修复",
-            preview + "\n\n仅会更新上述可确定的报价缓存字段；将先创建并验证安全备份。是否继续？",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if answer != QMessageBox.StandardButton.Yes:
-            return
-        try:
-            result = HistoricalRepairService(get_database_path()).apply(
-                plan, reason="用户确认：历史异常修复"
-            )
-        except Exception as exc:
-            QMessageBox.critical(self, "历史修复失败", str(exc))
-            return
-        self.refresh_records()
-        self.finance_tab.refresh()
-        remaining = len(result.remaining_report.issues)
-        QMessageBox.information(
-            self,
-            "历史修复完成",
-            f"已修复 {len(result.applied)} 项；安全备份：{result.backup.path}\n"
-            f"SHA-256：{result.backup.sha256}\n未解决异常：{remaining} 项。",
-        )
+        self.data_state = "数据正常" if plan.report.is_clean else "账目待核对"
+        self._update_data_button()
+        with restrict_database_writes(self.db_path):
+            if review_and_repair(self, plan):
+                self.setEnabled(False)
+                QApplication.instance().quit()
 
     def on_create_database_backup(self):
         try:

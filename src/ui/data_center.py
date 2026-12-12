@@ -184,6 +184,7 @@ class DataCenter(QDialog):
         self.status = status
         self.readonly = readonly
         self.restore_path = None
+        self.review_requested = False
         self.records = []
         self.setWindowTitle("数据管理中心" + (" · 仅可查历史" if readonly else ""))
         self.resize(960, 590)
@@ -241,10 +242,15 @@ class DataCenter(QDialog):
             layout.addWidget(self.backup_message)
             self._show_status()
             _buttons(layout, ("立即备份", self._backup),
+                     ("数据健康与修复中心…", self._review),
                      ("历史备份与恢复", lambda: self.tabs.setCurrentWidget(self.timeline)))
         _buttons(layout, ("查看凭证", lambda: _history(self, self.path)),
                  ("导出脱敏诊断包（推荐）", lambda: export_dialog(self)),
                  ("导出当前数据库副本…", lambda: _save_copy(self, self.path, self.readonly)))
+
+    def _review(self):
+        self.review_requested = True
+        self.accept()
 
     def _show_status(self):
         backup = self.status.last_success or self.status.prior_verified
@@ -375,6 +381,8 @@ class DataCenter(QDialog):
 
     def done(self, result):
         if has_background_tasks(self):
+            self.review_requested = False
+            self.restore_path = None
             QMessageBox.information(self, "任务进行中", "请等待当前任务完成。")
             return
         super().done(result)

@@ -22,6 +22,7 @@ from src.services.historical_repair_service import HistoricalRepairService
 from src.ui.background_tasks import has_background_tasks
 from src.ui.diagnostic_dialog import error_dialog, export_dialog
 from src.ui.data_center import DataCenter, RestoreComparison
+from src.ui.repair_center import RepairCenter
 from src.ui.display_labels import event_label, format_source_label
 from src.utils.money import format_yuan
 from src.version import APP_DISPLAY_NAME
@@ -84,6 +85,33 @@ def restore_backup_interactively(parent, file_path, db_path, *, backup_format="s
         return False
     safety = str(result.safety_backup.path) if result.safety_backup else "原数据库不存在"
     offer_restart(parent, f"已完整恢复备份并通过复核。\n安全备份：{safety}")
+    return True
+
+
+def review_and_repair(parent, plan, *, quick_supplier=False):
+    """The main window and restricted startup use the same guarded commit."""
+    if has_background_tasks(parent):
+        QMessageBox.information(parent, "任务进行中", "请等待当前任务完成后再修复。")
+        return False
+    try:
+        if quick_supplier:
+            balances = {item.entity_id: item.after["balance_cents"] for item in plan.repairable}
+            if not confirm_supplier_balance_repair(parent, balances):
+                return False
+        else:
+            dialog = RepairCenter(parent, parent.db_path, plan)
+            dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return False
+            plan = dialog.plan
+        result = HistoricalRepairService(parent.db_path).apply(plan, reason="用户确认自助修复")
+    except Exception as exc:
+        backup = getattr(exc, "safety_backup", None)
+        details = str(exc) + (f"\n安全备份 {backup.path}" if backup else "\n无已验证的安全备份")
+        error_dialog(parent, "修复失败，请重新检查", details, diagnostics.handled(exc))
+        return False
+    items = "、".join(item.title for item in result.applied[:5])
+    offer_restart(parent, f"已修复 {len(result.applied)} 项，全量对账通过。\n{items}\n安全备份 {result.backup.path}")
     return True
 
 
@@ -227,6 +255,9 @@ class StartupRecoveryWindow(QDialog):
         self.center_button = QPushButton("数据管理中心（只读）")
         self.center_button.clicked.connect(lambda: DataCenter(self, self.db_path, readonly=True).exec())
         controls.addWidget(self.center_button)
+        self.review_button = QPushButton("核对与修复记录…")
+        self.review_button.clicked.connect(self._review)
+        controls.addWidget(self.review_button)
         self.repair_button = QPushButton("备份并修复…")
         self.repair_button.clicked.connect(self._repair)
         controls.addWidget(self.repair_button)
@@ -249,6 +280,8 @@ class StartupRecoveryWindow(QDialog):
         self.center_button.setVisible(read_only)
         self.restore_button.setVisible(not read_only)
         self.repair_button.hide()
+        self.review_button.setVisible(read_only)
+        self.plan = None
         if read_only:
             self.setWindowTitle(f"{APP_DISPLAY_NAME} · 只读工作区")
             self.heading.setText("需要处理 · 业务对账发现差异。可以继续查看历史，暂时不能新增或修改业务。")
@@ -259,18 +292,28 @@ class StartupRecoveryWindow(QDialog):
             error_number = f"\n错误编号 {self.error_id[:8]}" if self.error_id else ""
             self.details.setPlainText(f"业务库 {self.db_path}\n{report.format_text()}{error_number}")
             self.history.search()
-            if all(issue.code == "CENTS_TYPE" and issue.entity_type == "suppliers" for issue in report.issues):
-                try:
-                    balances = HistoricalRepairService(self.db_path).preview_missing_supplier_balances()
-                    if balances:
-                        preview = repair_preview(self.db_path, balances)
-                        self.heading.setText(f"可修复 · {len(balances)} 位供应商的应付余额记录不完整。"
-                                             "可以继续只读查看，暂时不能新增或修改业务。")
-                        self.summary.setPlainText("系统可按应付账本重算，修复前会先备份。\n" + preview)
-                except Exception as exc:
-                    diagnostics.handled(exc)
-                else:
-                    self.repair_button.setVisible(bool(balances))
+            try:
+                self.plan = HistoricalRepairService(self.db_path).audit()
+            except Exception as exc:
+                diagnostics.handled(exc)
+                self.summary.appendPlainText(f"未能完成隔离试算：{exc}")
+                self.review_button.hide()
+                return
+            changes = self.plan.repairable
+            if changes:
+                self.quick_supplier = all(item.entity_type == "suppliers" and item.before["balance_cents"] is None
+                                          for item in changes)
+                label = (f"{len(changes)} 位供应商的应付余额记录不完整" if self.quick_supplier
+                         else f"{len(changes)} 项显示数据与业务证据不一致")
+                self.heading.setText(f"可修复 · {label}。可以继续只读查看，暂时不能新增或修改业务。")
+                lines = [f"隔离试算通过，将在修复前创建安全备份。当前库：{self.db_path}"]
+                lines.extend(item.summary() for item in changes)
+                self.summary.setPlainText("\n".join(lines))
+                self.repair_button.setVisible(self.quick_supplier)
+                self.review_button.setText("核对与修复记录…" if self.quick_supplier else "查看依据并修复…")
+            else:
+                self.review_button.setText("核对与修复记录…")
+                self.summary.appendPlainText(self.plan.blocked)
             return
 
         self.setWindowTitle(f"{APP_DISPLAY_NAME} · 数据恢复")
@@ -309,27 +352,14 @@ class StartupRecoveryWindow(QDialog):
         else:
             self._display(assessment)
 
+    def _review(self):
+        if self.plan and review_and_repair(self, self.plan):
+            self.accept()
+
     def _repair(self):
-        if has_background_tasks(self):
-            QMessageBox.information(self, "任务进行中", "请等待诊断导出完成后再修复。")
-            return
-        repair = HistoricalRepairService(self.db_path)
-        try:
-            balances = repair.preview_missing_supplier_balances()
-            if not balances:
-                QMessageBox.information(self, "需要重新核对", "当前异常没有符合条件的供应商余额修复项。")
-                return
-            if not confirm_supplier_balance_repair(self, balances):
-                return
-            backup = repair.apply_missing_supplier_balances(balances)
-        except Exception as exc:
-            backup = getattr(exc, "safety_backup", None)
-            details = str(exc) + (f"\n安全备份 {backup.path}" if backup else "")
-            error_dialog(self, "供应商余额修复失败", details, diagnostics.handled(exc))
-            return
-        numbers = "、".join(f"#{number}" for number in balances)
-        offer_restart(self, f"供应商 {numbers} 余额已修复，全量对账通过。\n安全备份 {backup.path}")
-        self.accept()
+        if self.plan and self.plan.repairable and self.quick_supplier:
+            if review_and_repair(self, self.plan, quick_supplier=True):
+                self.accept()
 
     def _restore(self):
         picker = DataCenter(self, self.db_path, recovery=True)

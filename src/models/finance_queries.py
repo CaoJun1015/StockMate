@@ -1008,6 +1008,11 @@ def collect_finance_reconciliation_snapshot(db_path=None, *, conn=None) -> dict:
                         ss.id IS NULL OR returned_quantity<ss.quantity
                     ))
                     OR (q.status IN ('待确认','已报价') AND ss.id IS NOT NULL)
+                    OR (ss.id IS NOT NULL AND q.status IN ('已出库','已收款','已全退')
+                        AND (q.paid IS NOT CASE WHEN net_cents>0 AND q.received_amount_cents>=net_cents
+                                               THEN '是' ELSE '否' END
+                          OR (q.status='已出库' AND net_cents>0 AND q.received_amount_cents>=net_cents)
+                          OR (q.status!='已全退' AND returned_quantity>=ss.quantity)))
                 )
                 """
             ).fetchall()

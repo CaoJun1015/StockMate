@@ -100,6 +100,19 @@ def connect(db_path: str | os.PathLike[str] | None = None, *, read_only: bool = 
 
 
 @contextmanager
+def isolated_preview(source):
+    """Clone a read snapshot for disposable maintenance trials, including committed WAL."""
+    trial = sqlite3.connect(":memory:")
+    try:
+        trial.row_factory = sqlite3.Row
+        source.backup(trial)
+        trial.execute("PRAGMA foreign_keys=ON")
+        yield trial
+    finally:
+        trial.close()
+
+
+@contextmanager
 def transaction(
     db_path: str | os.PathLike[str] | None = None,
     *,
