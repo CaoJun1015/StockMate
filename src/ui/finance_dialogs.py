@@ -35,7 +35,7 @@ from src.models.inventory_repository import normalize_sn_list
 from src.models.queries import list_customers, list_suppliers
 from src.services.finance_service import DEFAULT_ACCOUNT_NAMES
 from src.services.exceptions import ServiceError
-from src.utils.money import cents_to_yuan, format_yuan, yuan_to_cents
+from src.utils.money import format_yuan
 
 
 def _restore_last_account(combo: QComboBox) -> None:
@@ -67,111 +67,6 @@ def _money_spin(*, allow_negative: bool = False) -> QDoubleSpinBox:
     spin.setPrefix("¥ ")
     spin.setSingleStep(1.0)
     return spin
-
-
-class PaymentDialog(QDialog):
-    def __init__(
-        self,
-        parent=None,
-        title="收付款",
-        pay_type="receivable",
-        quote=None,
-        preview_pending=None,
-        *,
-        cent_precision=False,
-        db_path=None,
-    ):
-        super().__init__(parent)
-        self.setWindowTitle(title)
-        self.setMinimumWidth(420)
-        layout = QFormLayout(self)
-        if quote:
-            total = quote.get("net_total_cents")
-            if total is None:
-                total = (quote.get("quote_price_cents") or 0) * (
-                    quote.get("quote_quantity") or 1
-                )
-            received = quote.get("received_amount_cents") or 0
-            layout.addRow(
-                QLabel(
-                    f"客户：{quote.get('customer_name','')}　"
-                    f"总额：{format_yuan(total)}　待收：{format_yuan(total-received)}"
-                )
-            )
-        elif preview_pending is not None:
-            cents = yuan_to_cents(preview_pending)
-            label = QLabel(f"当前往来余额：{format_yuan(cents)}")
-            label.setToolTip(format_yuan(cents, decimals=2))
-            layout.addRow(label)
-        if cent_precision:
-            self.amount_spin = _money_spin()
-            self.amount_spin.setDecimals(2)
-            self.amount_spin.setMaximum(999_999_999.99)
-        else:
-            self.amount_spin = QSpinBox()
-            self.amount_spin.setRange(0, 999_999_999)
-            self.amount_spin.setPrefix("¥ ")
-            self.amount_spin.selectAll()
-        layout.addRow("金额：", self.amount_spin)
-        self.account_combo = QComboBox()
-        for account in list_financial_accounts(db_path=db_path):
-            self.account_combo.addItem(account["name"], account["id"])
-        _restore_last_account(self.account_combo)
-        layout.addRow("资金账户：", self.account_combo)
-        self.date_edit = QDateEdit(QDate.currentDate())
-        self.date_edit.setCalendarPopup(True)
-        layout.addRow("日期：", self.date_edit)
-        self.remark_edit = QLineEdit()
-        layout.addRow("备注：", self.remark_edit)
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok
-            | QDialogButtonBox.StandardButton.Cancel
-        )
-        buttons.accepted.connect(self._accept)
-        buttons.rejected.connect(self.reject)
-        layout.addRow(buttons)
-
-    def _accept(self):
-        if self.amount_spin.value() <= 0:
-            QMessageBox.warning(self, "提示", "金额必须大于 0")
-            return
-        if self.account_combo.currentData() is None:
-            QMessageBox.warning(self, "提示", "请选择资金账户")
-            return
-        _remember_account(self.account_combo)
-        self.accept()
-
-    def get_data(self):
-        return {
-            "amount": self.amount_spin.value(),
-            "account_id": self.account_combo.currentData(),
-            "method": self.account_combo.currentText(),
-            "pay_date": self.date_edit.date().toString("yyyy-MM-dd"),
-            "remark": self.remark_edit.text().strip(),
-        }
-
-
-class PaymentEditDialog(PaymentDialog):
-    def __init__(self, parent=None, payment=None, *, db_path=None):
-        super().__init__(
-            parent,
-            title="更正收付款",
-            pay_type=(payment or {}).get("type", "receivable"),
-            cent_precision=bool((payment or {}).get("amount_cents", 0) % 100),
-            db_path=db_path,
-        )
-        payment = payment or {}
-        self.amount_spin.setValue(
-            cents_to_yuan(payment["amount_cents"]) if payment.get("amount_cents", 0) % 100
-            else payment.get("amount_cents", 0) // 100
-        )
-        index = self.account_combo.findData(payment.get("account_id"))
-        if index >= 0:
-            self.account_combo.setCurrentIndex(index)
-        value = QDate.fromString(payment.get("pay_date", ""), "yyyy-MM-dd")
-        if value.isValid():
-            self.date_edit.setDate(value)
-        self.remark_edit.setText(payment.get("remark", "") or "")
 
 
 SUPPLIER_NAME_ROLE = Qt.ItemDataRole.UserRole + 1

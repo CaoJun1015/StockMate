@@ -31,7 +31,7 @@ from uuid import uuid4
 
 from src import diagnostics
 from src.ui.document_submission import refresh_saved_document, submit_document
-from src.ui.diagnostic_dialog import tracked, refreshed, error_dialog
+from src.ui.diagnostic_dialog import tracked, refreshed
 from src.models.finance_queries import (
     get_finance_dashboard,
     get_finance_setup_state,
@@ -42,7 +42,7 @@ from src.models.finance_queries import (
     list_financial_accounts,
     list_operating_entries,
 )
-from src.models.queries import get_payment_detail
+from src.models.queries import get_payment_detail, list_customers, list_suppliers
 from src.services.exceptions import ServiceError
 from src.services.finance_service import FinanceService
 from src.services.payment_service import PaymentService
@@ -50,10 +50,10 @@ from src.ui.finance_dialogs import (
     AdjustmentDialog,
     FinanceSetupDialog,
     ManualEntryDialog,
-    PaymentDialog,
-    PaymentEditDialog,
     TransferDialog,
 )
+from src.ui.daily_flow import DailyFlow
+from src.ui.payment_flow import run_payment, show_receipt
 from src.ui.display_labels import EVENT_LABELS, format_source_label
 from src.ui.utils import NumericTableWidgetItem, refreshing_table
 from src.utils.excel_export import export_finance_to_excel
@@ -95,6 +95,10 @@ class FinanceTab(QWidget):
         setup_layout.addWidget(self.setup_button)
         root.addWidget(self.setup_banner)
 
+        daily = QPushButton("每日业务流水")
+        daily.setObjectName("primaryBtn")
+        daily.clicked.connect(lambda: DailyFlow(self, self.db_path).exec())
+        root.addWidget(daily, 0, Qt.AlignmentFlag.AlignRight)
         self.section_tabs = QTabWidget()
         root.addWidget(self.section_tabs)
         self._build_dashboard_page()
@@ -193,10 +197,19 @@ class FinanceTab(QWidget):
     def _build_counterparty_page(self):
         page = QWidget()
         layout = QGridLayout(page)
-        layout.addWidget(QLabel("客户应收 / 预收"), 0, 0)
+        customer_header = QHBoxLayout()
+        customer_header.addWidget(QLabel("客户应收 / 预收"))
+        customer_header.addStretch()
+        receive = QPushButton("选择客户收款")
+        receive.clicked.connect(lambda: self._choose_party(True))
+        customer_header.addWidget(receive)
+        layout.addLayout(customer_header, 0, 0)
         supplier_header = QHBoxLayout()
         supplier_header.addWidget(QLabel("供应商应付 / 预付"))
         supplier_header.addStretch()
+        pay = QPushButton("选择供应商付款")
+        pay.clicked.connect(lambda: self._choose_party(False))
+        supplier_header.addWidget(pay)
         self.refresh_receivable_btn = QPushButton("刷新")
         self.refresh_receivable_btn.setObjectName("ghostBtn")
         self.refresh_receivable_btn.setToolTip("刷新客户应收和供应商应付")
@@ -320,7 +333,7 @@ class FinanceTab(QWidget):
             self.db_path,
         )
         for key, label in self.dashboard_cards.items():
-            label.setText(format_yuan(data[f"{key}_cents"]))
+            label.setText(format_yuan(data[f"{key}_cents"], decimals=2))
         color = "#388E3C" if data["net_profit_cents"] >= 0 else "#D32F2F"
         self.dashboard_cards["net_profit"].setStyleSheet(
             f"font-size: 20px; font-weight: 700; color: {color};"
@@ -336,7 +349,7 @@ class FinanceTab(QWidget):
                 self.accounts_table.setItem(index, 0, item)
                 self.accounts_table.setItem(
                     index, 1, NumericTableWidgetItem(
-                        format_yuan(row["balance_cents"]), row["balance_cents"]
+                        format_yuan(row["balance_cents"], decimals=2), row["balance_cents"]
                     )
                 )
                 self.accounts_table.setItem(
@@ -358,7 +371,7 @@ class FinanceTab(QWidget):
             for index, row in enumerate(customers):
                 balance = row["balance_cents"]
                 self.receivable_table.setItem(index, 0, QTableWidgetItem(row["name"]))
-                amount = NumericTableWidgetItem(format_yuan(abs(balance)), abs(balance))
+                amount = NumericTableWidgetItem(format_yuan(abs(balance), decimals=2), abs(balance))
                 amount.setToolTip(format_yuan(abs(balance), decimals=2))
                 amount.setForeground(QColor("#D32F2F" if balance > 0 else "#388E3C"))
                 self.receivable_table.setItem(index, 1, amount)
@@ -388,9 +401,7 @@ class FinanceTab(QWidget):
                 )
                 button = QPushButton("收款")
                 button.clicked.connect(
-                    lambda _, customer_id=row["id"], pending=balance: self._receive(
-                        customer_id, pending
-                    )
+                    lambda _, customer_id=row["id"]: self._receive(customer_id)
                 )
                 self.receivable_table.setCellWidget(index, 6, button)
         suppliers = list_counterparty_balances("supplier", self.db_path)
@@ -399,7 +410,7 @@ class FinanceTab(QWidget):
             for index, row in enumerate(suppliers):
                 balance = row["balance_cents"]
                 self.payable_table.setItem(index, 0, QTableWidgetItem(row["name"]))
-                amount = NumericTableWidgetItem(format_yuan(abs(balance)), abs(balance))
+                amount = NumericTableWidgetItem(format_yuan(abs(balance), decimals=2), abs(balance))
                 amount.setToolTip(format_yuan(abs(balance), decimals=2))
                 self.payable_table.setItem(index, 1, amount)
                 self.payable_table.setItem(
@@ -428,9 +439,7 @@ class FinanceTab(QWidget):
                 )
                 button = QPushButton("付款")
                 button.clicked.connect(
-                    lambda _, supplier_id=row["id"], pending=balance: self._pay(
-                        supplier_id, pending
-                    )
+                    lambda _, supplier_id=row["id"]: self._pay(supplier_id)
                 )
                 self.payable_table.setCellWidget(index, 6, button)
 
@@ -495,7 +504,7 @@ class FinanceTab(QWidget):
                         str(row["id"]), row["entry_date"],
                         EVENT_LABELS.get(row["event_type"], row["event_type"]),
                         format_source_label(row["source_type"], row.get("source_id")),
-                        name, format_yuan(row["debit_total_cents"]), row["status"],
+                        name, format_yuan(row["debit_total_cents"], decimals=2), row["status"],
                         row.get("reason") or row.get("remark") or "",
                     )
                     amount_column = 5
@@ -504,7 +513,7 @@ class FinanceTab(QWidget):
                     values = (
                         str(row["id"]), row["entry_date"],
                         EVENT_LABELS.get(row["event_type"], row["event_type"]),
-                        name, format_yuan(row["cash_change_cents"]), row["status"],
+                        name, format_yuan(row["cash_change_cents"], decimals=2), row["status"],
                         row.get("remark") or "",
                     )
                     amount_column = 4
@@ -658,60 +667,27 @@ class FinanceTab(QWidget):
             return
         self._changed("分类状态已更新")
 
+    def _choose_party(self, customer):
+        # A zero balance must not make a first advance impossible to enter.
+        parties = (list_customers if customer else list_suppliers)(db_path=self.db_path)
+        label = "客户" if customer else "供应商"
+        choices = {f"{p['name']} · #{p['id']}": p["id"] for p in parties}
+        if not choices:
+            QMessageBox.information(self, "没有可选记录", f"请先建立{label}档案。")
+            return
+        chosen, ok = QInputDialog.getItem(self, f"选择{label}", "请核对名称与编号", list(choices), 0, False)
+        if ok:
+            (self._receive if customer else self._pay)(choices[chosen])
+
     @tracked("receipt_payment", query=False)
-    def _receive(self, customer_id, pending):
-        request_key = uuid4().hex
-        dialog = PaymentDialog(
-            self,
-            title="客户收款",
-            preview_pending=abs(pending) / 100,
-            db_path=self.db_path,
-        )
-        if not dialog.exec():
-            return
-        data = dialog.get_data()
-        try:
-            submit_document(self, self.payment_service.receive_customer_payment,
-                customer_id,
-                yuan_to_cents(data["amount"]),
-                data["pay_date"],
-                data["method"],
-                data["remark"],
-                request_key=request_key,
-                account_id=data["account_id"],
-            )
-        except ServiceError as exc:
-            error_dialog(self, "收款失败", str(exc), diagnostics.handled(exc))
-            return
-        self._changed("客户收款已记录", saved_document=True)
+    def _receive(self, customer_id):
+        run_payment(self, self.payment_service, self._refresh_related_views,
+                    customer=True, owner_id=customer_id)
 
     @tracked("supplier_payment", query=False)
-    def _pay(self, supplier_id, pending):
-        request_key = uuid4().hex
-        dialog = PaymentDialog(
-            self,
-            title="供应商付款",
-            pay_type="payable",
-            preview_pending=abs(pending) / 100,
-            db_path=self.db_path,
-        )
-        if not dialog.exec():
-            return
-        data = dialog.get_data()
-        try:
-            submit_document(self, self.payment_service.record_supplier_payment,
-                supplier_id,
-                yuan_to_cents(data["amount"]),
-                data["pay_date"],
-                data["method"],
-                data["remark"],
-                request_key=request_key,
-                account_id=data["account_id"],
-            )
-        except ServiceError as exc:
-            error_dialog(self, "付款失败", str(exc), diagnostics.handled(exc))
-            return
-        self._changed("供应商付款已记录", saved_document=True)
+    def _pay(self, supplier_id):
+        run_payment(self, self.payment_service, self._refresh_related_views,
+                    customer=False, owner_id=supplier_id)
 
     def _selected_entry_id(self):
         table = (
@@ -753,7 +729,7 @@ class FinanceTab(QWidget):
                 or ""
             )
             lines.append(
-                f"- {line['account_name']}　{direction} {format_yuan(amount)}　{relation}"
+                f"- {line['account_name']}　{direction} {format_yuan(amount, decimals=2)}　{relation}"
             )
         if detail.get("payment"):
             payment = detail["payment"]
@@ -762,7 +738,7 @@ class FinanceTab(QWidget):
                     "",
                     "收付款：",
                     f"- 流水 #{payment['id']}　"
-                    f"{format_yuan(payment['amount_cents'])}　"
+                    f"{format_yuan(payment['amount_cents'], decimals=2)}　"
                     f"{payment['pay_date']}　{payment.get('entry_kind') or ''}",
                 ]
             )
@@ -774,7 +750,7 @@ class FinanceTab(QWidget):
                 )
                 lines.append(
                     f"- FIFO 分配至 {target}："
-                    f"{format_yuan(allocation['amount_cents'])}"
+                    f"{format_yuan(allocation['amount_cents'], decimals=2)}"
                 )
         for snapshot in detail.get("shipment_snapshots", []):
             lines.extend(
@@ -782,19 +758,19 @@ class FinanceTab(QWidget):
                     "",
                     "出库成本快照：",
                     f"- 报价 #{snapshot['quote_id']}，数量 {snapshot['quantity']}，"
-                    f"销售 {format_yuan(snapshot['revenue_cents'])}，"
-                    f"成本 {format_yuan(snapshot['cost_cents'])}",
+                    f"销售 {format_yuan(snapshot['revenue_cents'], decimals=2)}，"
+                    f"成本 {format_yuan(snapshot['cost_cents'], decimals=2)}",
                 ]
             )
         for return_row in detail.get("sales_returns", []):
             lines.append(
                 f"- 销售退货 #{return_row['id']}：数量 {return_row['quantity']}，"
-                f"冲减收入 {format_yuan(return_row['revenue_cents'])}"
+                f"冲减收入 {format_yuan(return_row['revenue_cents'], decimals=2)}"
             )
         for return_row in detail.get("purchase_returns", []):
             lines.append(
                 f"- 采购退货 #{return_row['id']}：数量 {return_row['quantity']}，"
-                f"金额 {format_yuan(return_row['amount_cents'])}"
+                f"金额 {format_yuan(return_row['amount_cents'], decimals=2)}"
             )
         if detail.get("related_entries"):
             lines.extend(["", "冲销 / 更正关联："])
@@ -812,6 +788,10 @@ class FinanceTab(QWidget):
         text.setReadOnly(True)
         text.setPlainText("\n".join(lines))
         layout.addWidget(text)
+        if detail.get("payment"):
+            receipt = QPushButton("查看收付款回执")
+            receipt.clicked.connect(lambda: show_receipt(dialog, self.payment_service, detail["payment"]["id"]))
+            layout.addWidget(receipt)
         close = QPushButton("关闭")
         close.clicked.connect(dialog.accept)
         layout.addWidget(close)
@@ -849,27 +829,10 @@ class FinanceTab(QWidget):
         payment = get_payment_detail(payment_id, self.db_path)
         if not payment:
             return
-        dialog = PaymentEditDialog(self, payment, db_path=self.db_path)
-        if not dialog.exec():
-            return
-        reason, ok = QInputDialog.getText(self, "更正收付款", "更正原因：")
-        if not ok:
-            return
-        data = dialog.get_data()
-        try:
-            self.payment_service.correct_payment(
-                payment_id,
-                amount_cents=yuan_to_cents(data["amount"]),
-                pay_date=data["pay_date"],
-                method=data["method"],
-                account_id=data["account_id"],
-                remark=data["remark"],
-                reason=reason,
-            )
-        except ServiceError as exc:
-            QMessageBox.warning(self, "更正失败", str(exc))
-            return
-        self._changed("收付款已更正")
+        customer = payment["type"] == "receivable"
+        run_payment(self, self.payment_service, self._refresh_related_views,
+                    customer=customer, owner_id=payment["customer_id" if customer else "supplier_id"],
+                    payment=payment)
 
     def _export_excel(self):
         path, _ = QFileDialog.getSaveFileName(

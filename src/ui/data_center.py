@@ -244,9 +244,13 @@ class DataCenter(QDialog):
             _buttons(layout, ("立即备份", self._backup),
                      ("数据健康与修复中心…", self._review),
                      ("历史备份与恢复", lambda: self.tabs.setCurrentWidget(self.timeline)))
-        _buttons(layout, ("查看凭证", lambda: _history(self, self.path)),
+        _buttons(layout, ("每日业务流水", self._daily), ("查看凭证", lambda: _history(self, self.path)),
                  ("导出脱敏诊断包（推荐）", lambda: export_dialog(self)),
                  ("导出当前数据库副本…", lambda: _save_copy(self, self.path, self.readonly)))
+
+    def _daily(self):
+        from src.ui.daily_flow import DailyFlow
+        DailyFlow(self, self.path, readonly=self.readonly).exec()
 
     def _review(self):
         self.review_requested = True

@@ -195,6 +195,7 @@ class ReconciliationService:
                 "customer_allocations",
                 "supplier_allocations",
                 "refund_sources",
+                "invalid_refund_sources",
                 "shipment_allocations",
                 "inventory_movements",
                 "inventory_sns",
@@ -255,6 +256,29 @@ class ReconciliationService:
                     "补充原付款来源后再允许自动抵扣",
                 )
             )
+        for row in finance["invalid_refund_sources"]:
+            document = (
+                f"销售退货#{row['sales_return_id']}" if row["sales_return_id"] is not None
+                else f"采购退货#{row['purchase_return_id']}"
+            )
+            if row["reversal_id"] is not None:
+                code = "REFUND_SOURCE_VOIDED"
+                reason = f"已被流水#{row['reversal_id']} 冲销"
+            elif row["entry_kind"] != "payment":
+                code = "REFUND_SOURCE_INVALID"
+                reason = "不是原收付款记录"
+            else:
+                code = "REFUND_SOURCE_OWNER"
+                reason = "与退货的收付款方向或往来主体不符"
+            issues.append(ReconciliationIssue(
+                code,
+                f"{document} 的现金退款来源无效，流水#{row['payment_id']} {reason}",
+                "payment_refund_allocations",
+                row["id"],
+                row["amount_cents"],
+                f"退款分配#{row['id']} 引用流水#{row['payment_id']}，金额 {row['amount_cents']} 分",
+                "请人工核对原收付款、冲销凭证和退货单，保留原始记录",
+            ))
         for rows, code, label in (
             (finance["customer_allocations"], "CUSTOMER_PAYMENT_NET", "客户收款"),
             (finance["supplier_allocations"], "SUPPLIER_PAYMENT_NET", "供应商付款"),

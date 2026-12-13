@@ -36,7 +36,7 @@ class LedgerPostingService:
 
     @staticmethod
     def require_enabled(conn, entry_date: str) -> dict[str, Any]:
-        settings = get_finance_settings(conn)
+        settings = get_finance_settings(conn, create=False)
         enabled_at = settings.get("enabled_at")
         if not enabled_at:
             raise ValidationError("请先在账款管理中完成财务启用")

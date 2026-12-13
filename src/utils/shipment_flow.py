@@ -1,5 +1,5 @@
 """
-出库一条龙 (Shipment Flow)
+SN 批量校验与出库单生成 (Shipment Flow)
 
 优化出库流程：
 - SN 批量扫描录入（支持条码枪连续扫入）
@@ -13,7 +13,7 @@ from datetime import datetime
 from src.utils.money import format_yuan
 
 
-def parse_sn_input(raw_text):
+def parse_sn_input(raw_text, *, deduplicate=True):
     """
     解析 SN 输入文本，支持多种分隔方式。
 
@@ -30,6 +30,8 @@ def parse_sn_input(raw_text):
     parts = re.split(r'[\n,，\s\t]+', raw_text.strip())
     # 去空值、去首尾空白
     sn_list = [s.strip() for s in parts if s.strip()]
+    if not deduplicate:
+        return sn_list
     # 去重（保持顺序）
     seen = set()
     unique = []
@@ -153,6 +155,23 @@ def check_sn_duplicates(sn_list, existing_sn_text=""):
     }
 
 
+def check_draft(raw, expected=None):
+    """Validate the complete input before copying anything to the clipboard."""
+    values = parse_sn_input(raw, deduplicate=False)
+    result = validate_sn_list(list(dict.fromkeys(values)), expected)
+    seen = set()
+    errors = [f"{sn} · {why}" for sn, why in result["invalid"]]
+    for sn in values:
+        if sn in seen:
+            errors.append(f"{sn} · 重复扫描")
+        seen.add(sn)
+    if not values:
+        errors.append("请输入 SN")
+    if not result["count_ok"]:
+        errors.append("请核实期望数量")
+    return values, errors, result["message"]
+
+
 def generate_shipment_receipt(quote, sn_list, batch_info=None):
     """
     生成出库确认单文本。
@@ -169,7 +188,8 @@ def generate_shipment_receipt(quote, sn_list, batch_info=None):
     parts = []
 
     parts.append("=" * 36)
-    parts.append("        出 库 确 认 单")
+    parts.append("        出 库 单 草 稿")
+    parts.append("仅生成单据，尚未扣减库存或记账")
     parts.append("=" * 36)
     parts.append(f"日期: {now}")
     parts.append(f"客户: {quote.get('customer_name', '________')}")

@@ -41,6 +41,7 @@ from src.services.order_service import OrderService
 from src.services.party_service import CustomerService, SupplierService
 from src.services.payment_service import PaymentService
 from src.services.product_service import ProductService
+from src.services.reconciliation_service import ReconciliationService
 from src.services.return_service import ReturnService
 from src.utils.json_export import export_all_to_json
 
@@ -406,6 +407,159 @@ class PurchaseReturnRegressionTests(_Base):
             ReturnService(self.db).return_purchase(batch, operation_id="return-1", **args)
         self.assertEqual(before, export_backup_data(self.db))
         self.assertNotEqual(first, self.returns.return_purchase(batch, operation_id="return-2", **args))
+
+
+class RefundSourceTests(_Base):
+    def _purchase(self):
+        supplier = self.parties.create(name='供应商')
+        batch = self.stock.receive_batch(
+            product_id=self.product, purchase_price_cents=1000, quantity=10,
+            date=self.day, supplier_id=supplier, settlement_mode='credit')
+        return supplier, batch
+
+    def _sale(self, *, ship=True):
+        batch = self.stock.receive_batch(
+            product_id=self.product, purchase_price_cents=100, quantity=2,
+            date=self.day, settlement_mode='paid', account_id=self.account)
+        quote = self.order.create_quote(
+            batch_id=batch, customer_id=self.customer, quote_price_cents=5000,
+            quote_quantity=2, quote_date=self.day)
+        if ship:
+            self.stock.ship_quote(quote, shipped_date=self.day)
+        return quote
+
+    def _assert_protected(self, payment, dependency):
+        before = export_backup_data(self.db)
+        with self.assertRaisesRegex(DataConflictError, dependency):
+            self.payments.void_payment(payment, '作废', reversal_date=self.day)
+        self.assertEqual(before, export_backup_data(self.db))
+        with self.assertRaisesRegex(DataConflictError, dependency):
+            self.payments.correct_payment(payment, amount_cents=7000, pay_date=self.day,
+                                          remark='', reason='更正')
+        self.assertEqual(before, export_backup_data(self.db))
+        report = ReconciliationService(self.db).run()
+        self.assertTrue(report.is_clean, report.format_text())
+
+    def test_purchase_refund_blocks_void_and_correction(self):
+        supplier, batch = self._purchase()
+        payment = self.payments.record_supplier_payment(
+            supplier, 6000, self.day, account_id=self.account, request_key='supplier')
+        returned = self.returns.return_purchase(
+            batch, quantity=5, return_date=self.day, reason='退货',
+            refund_account_id=self.account, cash_refund_cents=2000)
+        self.assertEqual(self._supplier_balance(supplier), 1000)
+        self._assert_protected(payment, f'采购退货#{returned}')
+
+    def test_sale_refund_blocks_void_and_correction(self):
+        quote = self._sale()
+        receipt = self.payments.receive_customer_payment(
+            self.customer, 6000, self.day, account_id=self.account, request_key='receipt')
+        returned = self.returns.return_sale(
+            quote, quantity=1, restock=False, return_date=self.day, reason='退货',
+            refund_account_id=self.account, cash_refund_cents=600)
+        self._assert_protected(receipt.payment_id, f'销售退货#{returned}')
+
+    def test_purchase_refund_skips_newer_voided_payment(self):
+        supplier, batch = self._purchase()
+        first, later = [self.payments.record_supplier_payment(
+            supplier, amount, self.day, account_id=self.account) for amount in (6000, 4000)]
+        self.payments.void_payment(later, '误付', reversal_date=self.day)
+        self.returns.return_purchase(batch, quantity=5, return_date=self.day, reason='退货',
+                                     refund_account_id=self.account, cash_refund_cents=2000)
+        sources = export_backup_data(self.db)['payment_refund_allocations']
+        self.assertEqual([(r['payment_id'], r['amount_cents']) for r in sources], [(first, 2000)])
+        self.assertTrue(ReconciliationService(self.db).run().is_clean)
+
+    def test_sale_refund_uses_replacement_and_skips_later_void(self):
+        quote = self._sale()
+        original = self.payments.receive_customer_payment(
+            self.customer, 5000, self.day, account_id=self.account)
+        replacement = self.payments.correct_payment(
+            original.payment_id, amount_cents=6000, pay_date=self.day, remark='', reason='补正')
+        later = self.payments.receive_customer_payment(
+            self.customer, 4000, self.day, account_id=self.account)
+        self.payments.void_payment(later.payment_id, '误收', reversal_date=self.day)
+        returned = self.returns.return_sale(
+            quote, quantity=1, restock=True, return_date=self.day, reason='退货',
+            refund_account_id=self.account, cash_refund_cents=1000)
+        sources = export_backup_data(self.db)['payment_refund_allocations']
+        self.assertEqual([r['payment_id'] for r in sources], [replacement])
+        self._assert_protected(replacement, f'销售退货#{returned}')
+
+    def test_historical_void_blocks_startup_writes_advances_and_restore(self):
+        supplier, batch = self._purchase()
+        payment = self.payments.record_supplier_payment(
+            supplier, 6000, self.day, account_id=self.account)
+        returned = self.returns.return_purchase(
+            batch, quantity=5, return_date=self.day, reason='退货',
+            refund_account_id=self.account, cash_refund_cents=2000)
+        # Reproduce 15db413 in an isolated database, keeping both original and reversal evidence.
+        with patch('src.services.payment_service.list_payment_refunds', return_value=[]):
+            reversal = self.payments.void_payment(payment, '旧版作废', reversal_date=self.day)
+        before = export_backup_data(self.db)
+        self.assertEqual(self._supplier_balance(supplier), 7000)
+        assessment = inspect_database_startup(self.db)
+        self.assertEqual(assessment.mode, StartupMode.READ_ONLY)
+        issue, = assessment.report.issues
+        self.assertEqual((issue.code, issue.difference_cents), ('REFUND_SOURCE_VOIDED', 2000))
+        self.assertIn(f'采购退货#{returned}', issue.message)
+        self.assertIn(f'流水#{payment}', issue.message)
+        self.assertIn(f'流水#{reversal}', issue.message)
+        plan = HistoricalRepairService(self.db).audit()
+        self.assertFalse(plan.repairable)
+        self.assertIn('退款来源', plan.blocked)
+        with self.assertRaisesRegex(DataConflictError, '退款来源'):
+            self.stock.receive_batch(product_id=self.product, purchase_price_cents=1000,
+                quantity=1, date=self.day, supplier_id=supplier, settlement_mode='credit')
+        self.assertEqual(before, export_backup_data(self.db))
+        document = self.root / 'broken.json'
+        export_all_to_json(document, self.db)
+        target = self.root / 'target.db'
+        for source, fmt in ((self.db, 'sqlite'), (document, 'json')):
+            with self.assertRaisesRegex(DatabaseRestoreError, 'REFUND_SOURCE_VOIDED'):
+                restore_database(source, target, backup_format=fmt)
+            self.assertFalse(target.exists())
+
+    def test_historical_corrected_receipt_blocks_customer_advances(self):
+        quote = self._sale()
+        receipt = self.payments.receive_customer_payment(
+            self.customer, 6000, self.day, account_id=self.account)
+        returned = self.returns.return_sale(
+            quote, quantity=1, restock=True, return_date=self.day, reason='退货',
+            refund_account_id=self.account, cash_refund_cents=600)
+        with patch('src.services.payment_service.list_payment_refunds', return_value=[]):
+            self.payments.correct_payment(receipt.payment_id, amount_cents=7000,
+                                          pay_date=self.day, remark='', reason='旧版更正')
+        issue, = ReconciliationService(self.db).run().issues
+        self.assertEqual((issue.code, issue.difference_cents), ('REFUND_SOURCE_VOIDED', 600))
+        self.assertIn(f'销售退货#{returned}', issue.message)
+        next_quote = self._sale(ship=False)
+        before = export_backup_data(self.db)
+        with self.assertRaisesRegex(DataConflictError, '退款来源'):
+            self.stock.ship_quote(next_quote, shipped_date=self.day)
+        self.assertEqual(before, export_backup_data(self.db))
+
+    def test_refund_must_not_reference_reversal_or_another_supplier(self):
+        supplier, batch = self._purchase()
+        payment = self.payments.record_supplier_payment(
+            supplier, 6000, self.day, account_id=self.account)
+        other = self.parties.create(name='另一供应商')
+        wrong_owner = self.payments.record_supplier_payment(
+            other, 6000, self.day, account_id=self.account)
+        reversal = self.payments.void_payment(payment, '误付', reversal_date=self.day)
+        self.payments.record_supplier_payment(supplier, 6000, self.day, account_id=self.account)
+        self.returns.return_purchase(batch, quantity=5, return_date=self.day, reason='退货',
+                                     refund_account_id=self.account, cash_refund_cents=2000)
+        document = self.root / 'source.json'
+        export_all_to_json(document, self.db)
+        data = json.loads(document.read_text(encoding='utf-8'))
+        before = export_backup_data(self.db)
+        for source, code in ((reversal, 'REFUND_SOURCE_INVALID'), (wrong_owner, 'REFUND_SOURCE_OWNER')):
+            data['data']['payment_refund_allocations'][0]['payment_id'] = source
+            document.write_text(json.dumps(data), encoding='utf-8')
+            with self.assertRaisesRegex(DatabaseRestoreError, code):
+                restore_database(document, self.db, backup_format='json')
+            self.assertEqual(before, export_backup_data(self.db))
 
 
 class RequestReplayTests(_Base):

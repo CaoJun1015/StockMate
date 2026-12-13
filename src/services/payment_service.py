@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from contextlib import closing
+from dataclasses import asdict, dataclass
 from datetime import date
 
-from src.models.connection import transaction
+from src.models.connection import connect, transaction
 from src.models.finance_repository import (
+    account_balance_cents,
+    party_balance_cents,
     add_supplier_payment_allocation,
     find_ledger_entry_by_key,
+    list_payment_refunds,
     list_supplier_payable_batches,
     list_supplier_payment_allocations,
 )
+from src.models.payment_queries import read_payment_detail
 from src.models.repositories import (
     add_allocation,
     add_quote_received_amount,
@@ -38,60 +43,137 @@ class PaymentReceipt:
     unapplied_cents: int = 0
 
 
+@dataclass(frozen=True)
+class Allocation:
+    target_id: int
+    before_cents: int
+    amount_cents: int
+    after_cents: int
+
+
+@dataclass(frozen=True)
+class FundsImpact:
+    account_id: int
+    account_name: str
+    before_cents: int
+    after_cents: int
+    amount_cents: int
+    original_id: int | None = None
+    restored_cents: int = 0
+
+
+@dataclass(frozen=True)
+class PaymentPreview:
+    customer: bool
+    owner_id: int
+    name: str
+    balance_cents: int
+    pay_date: str
+    remark: str
+    funds: FundsImpact
+    rows: tuple[Allocation, ...]
+    unapplied_cents: int
+    quote_id: int | None
+
+
+class PreviewChanged(DataConflictError):
+    def __init__(self, current):
+        super().__init__("预览已变化，本次未保存。请核对新结果后重新确认。")
+        self.current = current
+
+
+def _funds(conn, account, amount, customer, original=None):
+    before = account_balance_cents(conn, account["id"])
+    restored = original["amount_cents"] if original and original["account_id"] == account["id"] else 0
+    after = before + (amount - restored if customer else restored - amount)
+    return FundsImpact(account["id"], account["name"], before, after, amount,
+                       original["id"] if original else None, restored)
+
+
+def _funds_audit(impact, confirmed):
+    return {"funds": asdict(impact), "negative_confirmed": bool(confirmed and impact.after_cents < 0)}
+
+
+def _plan(conn, customer, owner_id, amount, quote_id=None):
+    items = (list_fifo_receivable_quotes(conn, owner_id) if customer
+             else list_supplier_payable_batches(conn, owner_id))
+    rows = []
+    remaining = amount
+    for item in items:
+        pending = (item["net_total_cents"] - item["received_amount_cents"] if customer
+                   else item["payable_cents"] - item["allocated_cents"])
+        if pending <= 0:
+            continue
+        applied = min(remaining, pending)
+        if applied or item["id"] == quote_id:
+            rows.append(Allocation(item["id"], pending, applied, pending - applied))
+        remaining -= applied
+        if not remaining and quote_id is None:
+            break
+    if quote_id is not None and not any(row.target_id == quote_id for row in rows):
+        quote = get_active_entity(conn, "quotes", quote_id)
+        if not customer or not quote or quote["customer_id"] != owner_id or quote["status"] == "已取消":
+            raise DataConflictError("入口报价已变化，请重新选择")
+        rows.append(Allocation(quote_id, 0, 0, 0))
+    return tuple(rows), remaining
+
+
+def _apply(conn, payment_id, customer, rows):
+    allocations = []
+    for row in rows:
+        if not row.amount_cents:
+            continue
+        if customer:
+            add_allocation(conn, payment_id, row.target_id, row.amount_cents)
+            add_quote_received_amount(conn, row.target_id, row.amount_cents)
+            sync_quote_payment_state(conn, row.target_id)
+        else:
+            add_supplier_payment_allocation(conn, payment_id, row.target_id, row.amount_cents)
+        allocations.append({"quote_id" if customer else "batch_id": row.target_id,
+                            "amount_cents": row.amount_cents, "before_cents": row.before_cents,
+                            "after_cents": row.after_cents})
+    return allocations
+
+
 class PaymentService:
     def __init__(self, db_path=None):
         self.db_path = db_path
 
-    def _allocate_customer_payment(
-        self,
-        conn,
-        payment_id: int,
-        customer_id: int,
-        amount_cents: int,
-    ) -> tuple[list[dict[str, int]], int]:
-        remaining = amount_cents
-        allocations: list[dict[str, int]] = []
-        for quote in list_fifo_receivable_quotes(conn, customer_id):
-            pending = quote["net_total_cents"] - quote["received_amount_cents"]
-            applied = min(remaining, pending)
-            if applied:
-                add_allocation(conn, payment_id, quote["id"], applied)
-                add_quote_received_amount(conn, quote["id"], applied)
-                sync_quote_payment_state(conn, quote["id"])
-                allocations.append(
-                    {"quote_id": quote["id"], "amount_cents": applied}
-                )
-                remaining -= applied
-            if remaining == 0:
-                break
-        return allocations, remaining
+    @staticmethod
+    def _preview(conn, customer, owner_id, amount, pay_date, account_id, remark, quote_id=None):
+        if type(amount) is not int or not 0 < amount <= 2**63 - 1:
+            raise ValidationError("收付款金额必须为正整数分")
+        LedgerPostingService.require_enabled(conn, pay_date)
+        account = LedgerPostingService.require_cash_account(conn, account_id)
+        party = get_active_entity(conn, "customers" if customer else "suppliers", owner_id)
+        if not party:
+            raise NotFoundError("客户不存在或已删除" if customer else "供应商不存在或已删除")
+        rows, remaining = _plan(conn, customer, owner_id, amount, quote_id)
+        return PaymentPreview(customer, owner_id, party["name"], party_balance_cents(conn, customer, owner_id),
+                              pay_date, remark, _funds(conn, account, amount, customer), rows, remaining, quote_id)
 
-    def _allocate_supplier_payment(
-        self,
-        conn,
-        payment_id: int,
-        supplier_id: int,
-        amount_cents: int,
-    ) -> tuple[list[dict[str, int]], int]:
-        rows = list_supplier_payable_batches(conn, supplier_id)
-        remaining = amount_cents
-        allocations: list[dict[str, int]] = []
-        for batch in rows:
-            pending = batch["payable_cents"] - batch["allocated_cents"]
-            if pending <= 0:
-                continue
-            applied = min(remaining, pending)
-            if applied:
-                add_supplier_payment_allocation(
-                    conn, payment_id, batch["id"], applied
-                )
-                allocations.append(
-                    {"batch_id": batch["id"], "amount_cents": applied}
-                )
-                remaining -= applied
-            if remaining == 0:
-                break
-        return allocations, remaining
+    def preview_customer_payment(self, customer_id, amount_cents, pay_date, *, account_id, remark="", quote_id=None):
+        with closing(connect(self.db_path, read_only=True)) as conn:
+            conn.execute("BEGIN")
+            return self._preview(conn, True, customer_id, amount_cents, pay_date, account_id, remark, quote_id)
+
+    def preview_supplier_payment(self, supplier_id, amount_cents, pay_date, *, account_id, remark=""):
+        with closing(connect(self.db_path, read_only=True)) as conn:
+            conn.execute("BEGIN")
+            return self._preview(conn, False, supplier_id, amount_cents, pay_date, account_id, remark)
+
+    def preview_correction(self, payment_id, amount_cents, pay_date, *, account_id):
+        if type(amount_cents) is not int or not 0 < amount_cents <= 2**63 - 1:
+            raise ValidationError("更正金额必须为正整数分")
+        with closing(connect(self.db_path, read_only=True)) as conn:
+            conn.execute("BEGIN")
+            LedgerPostingService.require_enabled(conn, pay_date)
+            original = self._reversible(conn, payment_id)
+            account = LedgerPostingService.require_cash_account(conn, account_id)
+            return _funds(conn, account, amount_cents, original["type"] == "receivable", original)
+
+    def payment_detail(self, payment_id):
+        return read_payment_detail(self.db_path, payment_id)
 
     def receive_customer_payment(
         self,
@@ -104,6 +186,7 @@ class PaymentService:
         account_id: int | None = None,
         supersedes_id: int | None = None,
         request_key: str | None = None,
+        expected_preview: PaymentPreview | None = None,
     ) -> PaymentReceipt:
         if isinstance(amount_cents, bool) or not isinstance(amount_cents, int):
             raise ValidationError("收款金额必须使用整数分")
@@ -117,26 +200,25 @@ class PaymentService:
             if old:
                 return PaymentReceipt(old["payment_id"], old["allocated_cents"],
                                       amount_cents - old["allocated_cents"])
-            LedgerPostingService.require_enabled(conn, pay_date)
             if account_id is None:
                 raise ValidationError("请选择收款资金账户")
-            account = LedgerPostingService.require_cash_account(conn, account_id)
-            if not get_active_entity(conn, "customers", customer_id):
-                raise NotFoundError("客户不存在或已删除")
+            preview = self._preview(conn, True, customer_id, amount_cents, pay_date,
+                                    account_id, remark, expected_preview.quote_id if expected_preview else None)
+            if expected_preview is not None and preview != expected_preview:
+                raise PreviewChanged(preview)
             payment_id = insert_payment(
                 conn,
                 customer_id=customer_id,
                 pay_type="receivable",
                 amount_cents=amount_cents,
                 pay_date=pay_date,
-                method=account["name"],
+                method=preview.funds.account_name,
                 account_id=account_id,
                 remark=remark,
                 supersedes_id=supersedes_id,
             )
-            allocations, unapplied = self._allocate_customer_payment(
-                conn, payment_id, customer_id, amount_cents
-            )
+            allocations = _apply(conn, payment_id, True, preview.rows)
+            unapplied = preview.unapplied_cents
             LedgerPostingService.post(
                 conn,
                 entry_date=pay_date,
@@ -167,6 +249,8 @@ class PaymentService:
                     "amount_cents": amount_cents,
                     "customer_id": customer_id,
                     "account_id": account_id,
+                    **_funds_audit(preview.funds, False),
+                    "entry_quote": next((asdict(row) for row in preview.rows if not row.amount_cents), None),
                     "pay_date": pay_date,
                     "allocations": allocations,
                     "unapplied_cents": unapplied,
@@ -189,6 +273,8 @@ class PaymentService:
         account_id: int | None = None,
         supersedes_id: int | None = None,
         request_key: str | None = None,
+        expected_preview: PaymentPreview | None = None,
+        confirm_negative: bool = False,
     ) -> int:
         if isinstance(amount_cents, bool) or not isinstance(amount_cents, int):
             raise ValidationError("付款金额必须使用整数分")
@@ -201,26 +287,27 @@ class PaymentService:
             old = request.previous
             if old:
                 return old["payment_id"]
-            LedgerPostingService.require_enabled(conn, pay_date)
             if account_id is None:
                 raise ValidationError("请选择付款资金账户")
-            account = LedgerPostingService.require_cash_account(conn, account_id)
-            if not get_active_entity(conn, "suppliers", supplier_id):
-                raise NotFoundError("供应商不存在或已删除")
+            preview = self._preview(conn, False, supplier_id, amount_cents, pay_date,
+                                    account_id, remark, expected_preview.quote_id if expected_preview else None)
+            if expected_preview is not None and preview != expected_preview:
+                raise PreviewChanged(preview)
+            if expected_preview and preview.funds.after_cents < 0 and not confirm_negative:
+                raise ValidationError("付款后余额为负，请确认后继续")
             payment_id = insert_payment(
                 conn,
                 supplier_id=supplier_id,
                 pay_type="payable",
                 amount_cents=amount_cents,
                 pay_date=pay_date,
-                method=account["name"],
+                method=preview.funds.account_name,
                 account_id=account_id,
                 remark=remark,
                 supersedes_id=supersedes_id,
             )
-            allocations, unapplied = self._allocate_supplier_payment(
-                conn, payment_id, supplier_id, amount_cents
-            )
+            allocations = _apply(conn, payment_id, False, preview.rows)
+            unapplied = preview.unapplied_cents
             adjust_supplier_balance(conn, supplier_id, -amount_cents)
             LedgerPostingService.post(
                 conn,
@@ -252,6 +339,7 @@ class PaymentService:
                     "amount_cents": amount_cents,
                     "supplier_id": supplier_id,
                     "account_id": account_id,
+                    **_funds_audit(preview.funds, confirm_negative),
                     "pay_date": pay_date,
                     "allocations": allocations,
                     "unapplied_cents": unapplied,
@@ -263,13 +351,8 @@ class PaymentService:
             request.save(payment_id=payment_id)
             return payment_id
 
-    def _void_in_transaction(
-        self,
-        conn,
-        payment_id: int,
-        reason: str,
-        reversal_date: str,
-    ) -> int:
+    @staticmethod
+    def _reversible(conn, payment_id):
         payment = get_payment(conn, payment_id)
         if not payment:
             raise NotFoundError("收付款记录不存在")
@@ -277,6 +360,22 @@ class PaymentService:
             raise DataConflictError("冲销记录不能再次冲销")
         if payment_has_reversal(conn, payment_id):
             raise DataConflictError("该记录已经冲销")
+        refunds = list_payment_refunds(conn, payment_id)
+        if refunds:
+            dependencies = "、".join(
+                f"销售退货#{row['sales_return_id']}" if row["sales_return_id"] is not None
+                else f"采购退货#{row['purchase_return_id']}"
+                for row in refunds
+            )
+            total = sum(row["amount_cents"] for row in refunds)
+            raise DataConflictError(
+                f"收付款#{payment_id} 已用于现金退款 {total} 分，不能作废或更正。"
+                f"请核对{dependencies}。"
+            )
+        return payment
+
+    def _void_in_transaction(self, conn, payment_id: int, reason: str, reversal_date: str) -> int:
+        payment = self._reversible(conn, payment_id)
         original_key = (
             f"payment:{payment_id}:receive"
             if payment["type"] == "receivable"
@@ -380,8 +479,10 @@ class PaymentService:
         account_id: int | None = None,
         remark: str,
         reason: str,
+        expected_funds: FundsImpact | None = None,
+        confirm_negative: bool = False,
     ) -> int:
-        if amount_cents <= 0 or not reason.strip():
+        if type(amount_cents) is not int or not 0 < amount_cents <= 2**63 - 1 or not reason.strip():
             raise ValidationError("更正金额必须大于 0，且必须填写原因")
         with transaction(self.db_path) as conn:
             LedgerPostingService.require_enabled(conn, pay_date)
@@ -392,6 +493,13 @@ class PaymentService:
             if account_id is None:
                 raise ValidationError("请选择更正后的资金账户")
             account = LedgerPostingService.require_cash_account(conn, account_id)
+            customer = original["type"] == "receivable"
+            impact = _funds(conn, account, amount_cents, customer, original)
+            if expected_funds is not None:
+                if impact != expected_funds:
+                    raise PreviewChanged(impact)
+                if not customer and impact.after_cents < 0 and not confirm_negative:
+                    raise ValidationError("更正后余额为负，请确认后继续")
             self._void_in_transaction(conn, payment_id, reason, pay_date)
             replacement_id = insert_payment(
                 conn,
@@ -406,13 +514,10 @@ class PaymentService:
                 remark=remark,
                 supersedes_id=payment_id,
             )
-            if original["type"] == "receivable":
-                allocations, unapplied = self._allocate_customer_payment(
-                    conn,
-                    replacement_id,
-                    original["customer_id"],
-                    amount_cents,
-                )
+            owner_id = original["customer_id"] if customer else original["supplier_id"]
+            rows, unapplied = _plan(conn, customer, owner_id, amount_cents)
+            allocations = _apply(conn, replacement_id, customer, rows)
+            if customer:
                 lines = [
                     {
                         "account_id": account_id,
@@ -427,12 +532,6 @@ class PaymentService:
                 ]
                 event_type = "customer_receipt"
             else:
-                allocations, unapplied = self._allocate_supplier_payment(
-                    conn,
-                    replacement_id,
-                    original["supplier_id"],
-                    amount_cents,
-                )
                 adjust_supplier_balance(
                     conn, original["supplier_id"], -amount_cents
                 )
@@ -480,6 +579,7 @@ class PaymentService:
                 "correct",
                 after={
                     "supersedes_id": payment_id,
+                    **_funds_audit(impact, confirm_negative),
                     "amount_cents": amount_cents,
                     "account_id": account_id,
                     "pay_date": pay_date,

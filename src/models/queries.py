@@ -297,7 +297,7 @@ def get_payment_detail(payment_id: int, db_path=None) -> dict | None:
             """
             SELECT p.id,p.quote_id,p.customer_id,p.supplier_id,p.type,
                    p.amount_cents,p.entry_kind,p.reversal_of_id,p.supersedes_id,
-                   p.pay_date,p.method,p.remark,p.created_at,
+                   p.pay_date,p.method,p.account_id,p.remark,p.created_at,
                    c.name AS customer_name,s.name AS supplier_name,
                    q.quote_price_cents,q.quote_quantity,q.received_amount_cents
             FROM payments p

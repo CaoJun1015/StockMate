@@ -14,8 +14,10 @@ def _dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
     return dict(row) if row is not None else None
 
 
-def get_finance_settings(conn: sqlite3.Connection) -> dict[str, Any]:
+def get_finance_settings(conn: sqlite3.Connection, *, create=True) -> dict[str, Any]:
     row = conn.execute("SELECT * FROM finance_settings WHERE id=1").fetchone()
+    if row is None and not create:
+        return {}
     if row is None:
         conn.execute("INSERT INTO finance_settings(id) VALUES (1)")
         row = conn.execute("SELECT * FROM finance_settings WHERE id=1").fetchone()
@@ -267,6 +269,16 @@ def account_balance_cents(conn: sqlite3.Connection, account_id: int) -> int:
     )
 
 
+def party_balance_cents(conn, customer, owner_id):
+    field, code = ("customer_id", "AR") if customer else ("supplier_id", "AP")
+    net = conn.execute(
+        f"""SELECT COALESCE(SUM(l.debit_cents-l.credit_cents),0)
+            FROM ledger_lines l JOIN ledger_accounts a ON a.id=l.account_id
+            WHERE a.code=? AND l.{field}=?""", (code, owner_id)
+    ).fetchone()[0]
+    return net if customer else -net
+
+
 def finance_setup_control_totals(conn: sqlite3.Connection) -> dict[str, int]:
     row = conn.execute(
         """
@@ -474,6 +486,17 @@ def payment_refunded_cents(conn: sqlite3.Connection, payment_id: int) -> int:
     )
 
 
+def list_payment_refunds(conn: sqlite3.Connection, payment_id: int) -> list[dict[str, Any]]:
+    return [
+        dict(row)
+        for row in conn.execute(
+            "SELECT sales_return_id,purchase_return_id,amount_cents "
+            "FROM payment_refund_allocations WHERE payment_id=? ORDER BY id",
+            (payment_id,),
+        )
+    ]
+
+
 def insert_payment_refund_allocation(
     conn: sqlite3.Connection,
     payment_id: int,
@@ -508,9 +531,13 @@ def list_unattributed_cash_refunds(
             JOIN quotes q ON q.id=sr.quote_id
             LEFT JOIN payment_refund_allocations pra
               ON pra.sales_return_id=sr.id
+            LEFT JOIN payments p ON p.id=pra.payment_id AND p.entry_kind='payment'
+              AND p.type='receivable' AND p.customer_id=q.customer_id
+            LEFT JOIN payments r ON r.reversal_of_id=p.id
             WHERE q.customer_id=? AND sr.cash_refund_cents>0
             GROUP BY sr.id
             HAVING attributed_cents!=sr.cash_refund_cents
+                OR COUNT(p.id)!=COUNT(pra.id) OR COUNT(r.id)>0
         """
     elif owner_field == "supplier_id" and pay_type == "payable":
         sql = """
@@ -519,9 +546,13 @@ def list_unattributed_cash_refunds(
             FROM purchase_returns pr
             LEFT JOIN payment_refund_allocations pra
               ON pra.purchase_return_id=pr.id
+            LEFT JOIN payments p ON p.id=pra.payment_id AND p.entry_kind='payment'
+              AND p.type='payable' AND p.supplier_id=pr.supplier_id
+            LEFT JOIN payments r ON r.reversal_of_id=p.id
             WHERE pr.supplier_id=? AND pr.cash_refund_cents>0
             GROUP BY pr.id
             HAVING attributed_cents!=pr.cash_refund_cents
+                OR COUNT(p.id)!=COUNT(pra.id) OR COUNT(r.id)>0
         """
     else:
         raise ValueError("invalid refund owner")
@@ -577,12 +608,15 @@ def list_customer_allocations_for_release(
         dict(row)
         for row in conn.execute(
             """
-            SELECT payment_id,SUM(amount_cents) AS allocated_cents
-            FROM payment_allocations
-            WHERE quote_id=?
-            GROUP BY payment_id
+            SELECT a.payment_id,SUM(a.amount_cents) AS allocated_cents
+            FROM payment_allocations a
+            JOIN quotes q ON q.id=a.quote_id
+            JOIN payments p ON p.id=a.payment_id AND p.customer_id=q.customer_id
+            WHERE a.quote_id=? AND p.type='receivable' AND p.entry_kind='payment'
+              AND NOT EXISTS (SELECT 1 FROM payments r WHERE r.reversal_of_id=p.id)
+            GROUP BY a.payment_id
             HAVING allocated_cents>0
-            ORDER BY payment_id DESC
+            ORDER BY a.payment_id DESC
             """,
             (quote_id,),
         ).fetchall()
@@ -597,12 +631,15 @@ def list_supplier_allocations_for_release(
         dict(row)
         for row in conn.execute(
             """
-            SELECT payment_id,SUM(amount_cents) AS allocated_cents
-            FROM supplier_payment_allocations
-            WHERE batch_id=?
-            GROUP BY payment_id
+            SELECT a.payment_id,SUM(a.amount_cents) AS allocated_cents
+            FROM supplier_payment_allocations a
+            JOIN batches b ON b.id=a.batch_id
+            JOIN payments p ON p.id=a.payment_id AND p.supplier_id=b.supplier_id
+            WHERE a.batch_id=? AND p.type='payable' AND p.entry_kind='payment'
+              AND NOT EXISTS (SELECT 1 FROM payments r WHERE r.reversal_of_id=p.id)
+            GROUP BY a.payment_id
             HAVING allocated_cents>0
-            ORDER BY payment_id DESC
+            ORDER BY a.payment_id DESC
             """,
             (batch_id,),
         ).fetchall()

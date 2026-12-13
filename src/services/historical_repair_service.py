@@ -34,7 +34,7 @@ def _review_guidance(report):
             step = "按序列号核对原出库、退货回库和再次出库记录，不能自动选择归属批次。"
         elif code.startswith(("INVENTORY_", "SHIPMENT_")) or code == "RETURN_QUANTITY":
             step = "逐笔核对采购入库、出库分配、退货和库存凭证。缺失的原始流水无法自动补写。"
-        elif code == "REFUND_SOURCE" or issue.entity_type == "payments":
+        elif code.startswith("REFUND_SOURCE") or issue.entity_type == "payments":
             step = "核对收付款主体、原单、冲销和退款来源。请勿重复收付款来抵消差异。"
         elif issue.entity_type == "customers":
             step = "核对客户期初余额、预收和退款。不能直接用应收账本余额填入客户档案。"

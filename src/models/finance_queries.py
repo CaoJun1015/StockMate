@@ -976,6 +976,26 @@ def collect_finance_reconciliation_snapshot(db_path=None, *, conn=None) -> dict:
                 """
             ).fetchall()
         ]
+        invalid_refund_sources = [
+            dict(row)
+            for row in conn.execute(
+                """
+                SELECT a.id,a.payment_id,a.sales_return_id,a.purchase_return_id,
+                       a.amount_cents,p.entry_kind,r.id AS reversal_id
+                FROM payment_refund_allocations a
+                JOIN payments p ON p.id=a.payment_id
+                LEFT JOIN payments r ON r.reversal_of_id=p.id
+                LEFT JOIN sales_returns sr ON sr.id=a.sales_return_id
+                LEFT JOIN quotes q ON q.id=sr.quote_id
+                LEFT JOIN purchase_returns pr ON pr.id=a.purchase_return_id
+                WHERE p.entry_kind!='payment' OR r.id IS NOT NULL
+                   OR (a.sales_return_id IS NOT NULL AND
+                       (p.type!='receivable' OR p.customer_id IS NOT q.customer_id))
+                   OR (a.purchase_return_id IS NOT NULL AND
+                       (p.type!='payable' OR p.supplier_id IS NOT pr.supplier_id))
+                """
+            )
+        ]
         quote_statuses = [
             dict(row)
             for row in conn.execute(
@@ -1029,6 +1049,7 @@ def collect_finance_reconciliation_snapshot(db_path=None, *, conn=None) -> dict:
             "customer_allocations": customer_allocations,
             "supplier_allocations": supplier_allocations,
             "refund_sources": refund_sources,
+            "invalid_refund_sources": invalid_refund_sources,
             "shipment_allocations": allocation_issues,
             "inventory_movements": movement_issues,
             "inventory_sns": sn_issues,

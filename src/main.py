@@ -37,7 +37,7 @@ from src.ui.diagnostic_dialog import error_dialog, export_dialog, viewer
 from src.ui.data_center import DataCenter
 from src.ui.style import APP_STYLE
 from src.ui.dialogs import (
-    ShipmentDialog, PaymentDialog, PaymentEditDialog, StatementDialog,
+    ShipmentDialog, StatementDialog,
     ProductEditDialog, BatchDialog, CustomerDialog, QuoteEditDialog,
     OperationLogDialog,
 )
@@ -132,7 +132,7 @@ class MainWindow(QMainWindow):
         self.diagnose_btn = QPushButton("🔧 远程诊断")
         self.diagnose_btn.setObjectName("ghostBtn")
         self.diagnose_btn.clicked.connect(self.on_remote_diagnose)
-        self.shipment_flow_btn = QPushButton("出库一条龙")
+        self.shipment_flow_btn = QPushButton("SN 批量校验与出库单生成")
         self.shipment_flow_btn.setObjectName("ghostBtn")
         self.shipment_flow_btn.clicked.connect(self.on_shipment_flow)
 
@@ -153,7 +153,7 @@ class MainWindow(QMainWindow):
             (self.follow_up_btn, "查看超期未成交或未收款订单"),
             (self.report_btn, "查看月度销售、成本和毛利"),
             (self.diagnose_btn, "按症状生成远程诊断步骤"),
-            (self.shipment_flow_btn, "连续扫描 SN 并生成出库确认单"),
+            (self.shipment_flow_btn, "仅生成单据，尚未扣减库存或记账"),
         ):
             button.setToolTip(tip)
             button.setStatusTip(tip)
@@ -647,7 +647,7 @@ class MainWindow(QMainWindow):
         QMessageBox.information(self, "诊断报告", f"报告已复制到剪贴板！\n\n{report}")
 
     # -------------------------------------------------------
-    # Skill: 出库一条龙
+    # Skill: SN 批量校验与出库单生成
     # -------------------------------------------------------
     def on_shipment_flow(self):
         self.record_tab.on_shipment_flow()

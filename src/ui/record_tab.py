@@ -37,11 +37,12 @@ from src.utils.image_gen import generate_quote_image, generate_single_quote_card
 from src.utils.excel_export import export_quotes_to_excel
 from src.utils.follow_up import get_stale_quotes, format_reminder_text
 from src.utils.monthly_report import get_monthly_report, format_report_text
-from src.utils.shipment_flow import parse_sn_input, validate_sn, validate_sn_list, generate_shipment_receipt
+from src.utils.shipment_flow import check_draft, generate_shipment_receipt
 from src.utils.money import format_yuan, yuan_to_cents
 from src.utils.quote_profit import quote_profit
 from src.ui.dialogs import ShipmentDialog, SNLifecycleDialog, QuoteEditDialog
-from src.ui.finance_dialogs import PaymentDialog, ReturnDialog
+from src.ui.finance_dialogs import ReturnDialog
+from src.ui.payment_flow import run_payment
 from src.ui.utils import refreshing_table
 from src.ui.background_tasks import start_background_task
 
@@ -282,7 +283,7 @@ class RecordTab(QWidget):
                 status_item.setBackground(QColor(color))
                 self.record_table.setItem(i, 12, status_item)
 
-                received_text = format_yuan(received)
+                received_text = format_yuan(received, decimals=2)
                 received_item = QTableWidgetItem(received_text)
                 if received >= total_amount and total_amount > 0:
                     received_item.setForeground(QColor("#388E3C"))
@@ -549,34 +550,11 @@ class RecordTab(QWidget):
             QMessageBox.warning(self, "提示", f"当前状态为「{status}」，无法收款")
             return
 
-        request_key = uuid4().hex
-        dlg = PaymentDialog(self, title="收款", pay_type="receivable", quote=quote)
-        if dlg.exec():
-            data = dlg.get_data()
-            if data["amount"] <= 0:
-                diagnostics.rejection()
-                QMessageBox.warning(self, "提示", "请输入收款金额")
-                return
-            customer_id = quote.get("customer_id")
-            if not customer_id:
-                diagnostics.rejection()
-                QMessageBox.warning(self, "收款失败", "报价未关联客户，无法记录客户收款")
-                return
-            try:
-                submit_document(self, self.payment_service.receive_customer_payment,
-                    customer_id,
-                    yuan_to_cents(data["amount"]),
-                    data["pay_date"],
-                    data["method"],
-                    data["remark"],
-                    request_key=request_key,
-                    account_id=data["account_id"],
-                )
-            except ServiceError as exc:
-                error_dialog(self, "收款失败", str(exc), diagnostics.handled(exc))
-                return
-            QMessageBox.information(self, "成功", f"收款 ¥{data['amount']:.0f} 已记录！")
-            refresh_saved_document(self, self.main.refresh_after_write)
+        if not quote.get("customer_id"):
+            QMessageBox.warning(self, "收款失败", "报价未关联客户，无法记录客户收款")
+            return
+        run_payment(self, self.payment_service, self.main.refresh_after_write,
+                    customer=True, owner_id=quote["customer_id"], quote_id=quote_id)
 
     @tracked("sale_return", query=False)
     def on_return_sale(self):
@@ -862,16 +840,19 @@ class RecordTab(QWidget):
         QMessageBox.information(self, "提示", "请切换到「报价记录」标签页，筛选后点击「导出为 Excel」")
 
     # -------------------------------------------------------
-    # Skill: 出库一条龙
+    # Skill: SN 批量校验与出库单生成
     # -------------------------------------------------------
     def on_shipment_flow(self):
-        """出库一条龙 - SN批量校验"""
+        """SN 批量校验与出库单生成"""
         dlg = QDialog(self)
-        dlg.setWindowTitle("出库一条龙 - SN批量校验")
+        dlg.setWindowTitle("SN 批量校验与出库单生成")
         dlg.setMinimumWidth(500)
         dlg.setMinimumHeight(400)
         layout = QVBoxLayout(dlg)
 
+        notice = QLabel("仅生成单据，尚未扣减库存或记账。正式出库请到「报价记录 → 出库」。")
+        notice.setStyleSheet("color:#92400e;font-weight:bold")
+        layout.addWidget(notice)
         layout.addWidget(QLabel("批量输入SN（支持条码枪连续扫入，换行/逗号分隔）:"))
         sn_input = QTextEdit()
         sn_input.setPlaceholderText("扫码或粘贴SN，多个SN用换行或逗号分隔...")
@@ -893,29 +874,18 @@ class RecordTab(QWidget):
         btn_row = QHBoxLayout()
         check_btn = QPushButton("校验SN")
         def on_check():
-            raw = sn_input.toPlainText()
-            sn_list = parse_sn_input(raw)
-            if not sn_list:
-                result_area.setPlainText("未输入SN")
-                return
-            expected = qty_spin.value() if qty_spin.value() > 0 else None
-            result = validate_sn_list(sn_list, expected)
-            text = result["message"] + "\n\n"
-            if result["valid"]:
-                text += f"有效SN:\n" + "\n".join([f"  {sn}" for sn in result["valid"]]) + "\n"
-            if result["invalid"]:
-                text += f"无效SN:\n" + "\n".join([f"  {sn} - {msg}" for sn, msg in result["invalid"]]) + "\n"
-            result_area.setPlainText(text)
+            values, errors, summary = check_draft(sn_input.toPlainText(), qty_spin.value() or None)
+            result_area.setPlainText("\n".join([summary, *errors, *([] if errors else values)]))
+            return None if errors else values
 
+        sn_input.textChanged.connect(result_area.clear)
+        qty_spin.valueChanged.connect(result_area.clear)
         check_btn.clicked.connect(on_check)
+        receipt_btn = QPushButton("生成并复制出库单草稿")
 
-        receipt_btn = QPushButton("生成出库单")
         def on_receipt():
-            raw = sn_input.toPlainText()
-            sn_list = parse_sn_input(raw)
-            valid = [sn for sn in sn_list if validate_sn(sn)[0]]
+            valid = on_check()
             if not valid:
-                QMessageBox.warning(self, "提示", "没有有效的SN")
                 return
             receipt = generate_shipment_receipt(
                 {
@@ -928,7 +898,7 @@ class RecordTab(QWidget):
             )
             clipboard = QApplication.clipboard()
             clipboard.setText(receipt)
-            QMessageBox.information(self, "出库单", "出库确认单已复制到剪贴板！")
+            QMessageBox.information(self, "已复制出库单草稿", "仅生成单据，尚未扣减库存或记账。正式出库请到「报价记录 → 出库」。")
 
         receipt_btn.clicked.connect(on_receipt)
         close_btn = QPushButton("关闭")
