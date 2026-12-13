@@ -105,6 +105,8 @@ class CustomerTab(QWidget):
                 self.customer_table.setItem(i, 5, QTableWidgetItem(c.get("note", "")))
             self.customer_table.resizeColumnsToContents()
 
+        self.on_customer_cell_clicked(self.customer_table.currentRow(), 0)
+
     def on_add_customer(self):
         dlg = CustomerDialog(self)
         if dlg.exec():
@@ -117,6 +119,7 @@ class CustomerTab(QWidget):
             except ServiceError as exc:
                 QMessageBox.warning(self, "新增失败", str(exc))
                 return
+            self.main.statusBar().showMessage("客户资料已保存", 2500)
             self.refresh_customer_list()
 
     def on_customer_cell_clicked(self, row, col):
@@ -130,17 +133,15 @@ class CustomerTab(QWidget):
         
         performance = get_customer_actual_performance(cid)
         quotes = performance["history"]
-        balance = next(
-            (item["balance_cents"] for item in list_counterparty_balances("customer")
-             if item["id"] == cid),
-            0,
-        )
-        
+        from src.models.finance_queries import list_counterparty_balances
+        from src.ui.utils import party_summary
+        balance = list_counterparty_balances("customer", party_id=cid, include_settled=True)
+        self.customer_stats_label.setWordWrap(True)
         self.customer_stats_label.setText(
             f"客户: {customer_name} | 实际出库: {performance['total_quotes']}单 | "
             f"净销售: {format_yuan(performance['total_amount_cents'])} | "
             f"实际毛利: {format_yuan(performance['total_profit_cents'])} | "
-            f"客户余额: {format_yuan(balance)}"
+            "\n" + party_summary(balance[0] if balance else None)
             + (" | 账本启用前历史不完整，未计入实际口径" if not performance["history_complete"] else "")
         )
         
@@ -189,6 +190,7 @@ class CustomerTab(QWidget):
             except ServiceError as exc:
                 QMessageBox.warning(self, "编辑失败", str(exc))
                 return
+            self.main.statusBar().showMessage("客户资料已保存", 2500)
             self.refresh_customer_list()
 
     def on_delete_customer(self):

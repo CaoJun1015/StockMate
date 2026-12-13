@@ -31,6 +31,7 @@ from src.models.finance_repository import (
     update_ledger_account,
 )
 from src.models.repositories import audit
+from src.services.funds import impact_for, verify_funds
 from src.services.business_request import document_id
 from src.services.exceptions import (
     DataConflictError,
@@ -476,16 +477,19 @@ class FinanceService:
         supplier_id: int | None = None,
         quote_id: int | None = None,
         operation_id: str | None = None,
+        expected_funds=None, confirm_negative=False,
     ) -> int:
         amount_cents = self._positive_cents(amount_cents)
         with transaction(self.db_path) as conn:
             LedgerPostingService.require_enabled(conn, entry_date)
             token = document_id(operation_id)
             key = f"manual-expense:{token}"
+            impact = {}
             if not find_ledger_entry_by_key(conn, key):
+                impact = verify_funds(impact_for(conn, account_id, -amount_cents), expected_funds, confirm_negative, adjustment=False)
                 LedgerPostingService.require_cash_account(conn, account_id)
                 self._category(conn, category_id, "expense")
-            return LedgerPostingService.post(
+            entry_id = LedgerPostingService.post(
                 conn,
                 entry_date=entry_date,
                 event_type="manual_expense",
@@ -512,6 +516,9 @@ class FinanceService:
                 ],
                 remark=remark,
             )
+            if impact:
+                audit(conn, "ledger_entries", entry_id, "funds_preview", after=impact)
+            return entry_id
 
     def transfer(
         self,
@@ -522,6 +529,7 @@ class FinanceService:
         entry_date: str,
         remark: str = "",
         operation_id: str | None = None,
+        expected_funds=None, confirm_negative=False,
     ) -> int:
         amount_cents = self._positive_cents(amount_cents)
         if from_account_id == to_account_id:
@@ -530,10 +538,12 @@ class FinanceService:
             LedgerPostingService.require_enabled(conn, entry_date)
             token = document_id(operation_id)
             key = f"account-transfer:{token}"
+            impact = {}
             if not find_ledger_entry_by_key(conn, key):
+                impact = verify_funds(impact_for(conn, from_account_id, -amount_cents), expected_funds, confirm_negative, adjustment=False)
                 LedgerPostingService.require_cash_account(conn, from_account_id)
                 LedgerPostingService.require_cash_account(conn, to_account_id)
-            return LedgerPostingService.post(
+            entry_id = LedgerPostingService.post(
                 conn,
                 entry_date=entry_date,
                 event_type="account_transfer",
@@ -546,6 +556,9 @@ class FinanceService:
                 ],
                 remark=remark,
             )
+            if impact:
+                audit(conn, "ledger_entries", entry_id, "funds_preview", after=impact)
+            return entry_id
 
     def adjust_account(
         self,
@@ -555,6 +568,7 @@ class FinanceService:
         entry_date: str,
         reason: str,
         operation_id: str | None = None,
+        expected_funds=None, confirm_negative=False,
     ) -> int:
         if not delta_cents or not reason.strip():
             raise ValidationError("调整金额不能为 0，且必须填写原因")
@@ -562,7 +576,9 @@ class FinanceService:
             LedgerPostingService.require_enabled(conn, entry_date)
             token = document_id(operation_id)
             key = f"funds-adjustment:{token}"
+            impact = {}
             if not find_ledger_entry_by_key(conn, key):
+                impact = verify_funds(impact_for(conn, account_id, delta_cents), expected_funds, confirm_negative, adjustment=True)
                 LedgerPostingService.require_cash_account(conn, account_id)
             amount = abs(delta_cents)
             lines = (
@@ -576,7 +592,7 @@ class FinanceService:
                     {"account_id": account_id, "credit_cents": amount},
                 ]
             )
-            return LedgerPostingService.post(
+            entry_id = LedgerPostingService.post(
                 conn,
                 entry_date=entry_date,
                 event_type="funds_adjustment",
@@ -586,6 +602,9 @@ class FinanceService:
                 lines=lines,
                 reason=reason,
             )
+            if impact:
+                audit(conn, "ledger_entries", entry_id, "funds_preview", after=impact)
+            return entry_id
 
     def reconcile_account(
         self,
@@ -594,12 +613,14 @@ class FinanceService:
         actual_balance_cents: int,
         entry_date: str,
         reason: str,
+        expected_funds=None, confirm_negative=False,
     ) -> int | None:
         with transaction(self.db_path) as conn:
             LedgerPostingService.require_enabled(conn, entry_date)
             LedgerPostingService.require_cash_account(conn, account_id)
             current = account_balance_cents(conn, account_id)
             delta = actual_balance_cents - current
+            impact = verify_funds(impact_for(conn, account_id, delta), expected_funds, confirm_negative, adjustment=True)
             if delta == 0:
                 return None
             if not reason.strip():
@@ -617,7 +638,7 @@ class FinanceService:
                 ]
             )
             token = uuid4().hex
-            return LedgerPostingService.post(
+            entry_id = LedgerPostingService.post(
                 conn,
                 entry_date=entry_date,
                 event_type="funds_adjustment",
@@ -627,6 +648,9 @@ class FinanceService:
                 lines=lines,
                 reason=reason,
             )
+            if impact:
+                audit(conn, "ledger_entries", entry_id, "funds_preview", after=impact)
+            return entry_id
 
     def void_entry(
         self,

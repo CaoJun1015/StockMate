@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from src.models.connection import transaction
+from src.services.party_service import CustomerService
 from src.models.repositories import (
     audit,
     get_active_entity,
@@ -44,12 +45,16 @@ class OrderService:
         tax_rate: float | None = None,
         purchase_tax_inclusive: bool = False,
         quote_tax_inclusive: bool = False,
+        customer_name: str | None = None,
     ) -> int:
-        if quote_price_cents < 0 or quote_quantity <= 0:
+        if (type(quote_price_cents) is not int or type(quote_quantity) is not int
+                or quote_price_cents < 0 or quote_quantity <= 0
+                or quote_price_cents * quote_quantity > 2**63 - 1):
             raise ValidationError("报价不能为负且数量必须大于 0")
         with transaction(self.db_path) as conn:
             if not get_active_entity(conn, "batches", batch_id):
                 raise NotFoundError("库存批次不存在或已删除")
+            customer_id = CustomerService.resolve_for_quote(conn, customer_id, customer_name)
             quote_id = insert_quote(
                 conn,
                 batch_id=batch_id,
@@ -94,8 +99,11 @@ class OrderService:
         tax_rate: float | None = None,
         purchase_tax_inclusive: bool = False,
         quote_tax_inclusive: bool = False,
+        customer_name: str | None = None,
     ) -> None:
-        if quote_price_cents < 0 or quote_quantity <= 0:
+        if (type(quote_price_cents) is not int or type(quote_quantity) is not int
+                or quote_price_cents < 0 or quote_quantity <= 0
+                or quote_price_cents * quote_quantity > 2**63 - 1):
             raise ValidationError("报价不能为负且数量必须大于 0")
         with transaction(self.db_path) as conn:
             before = get_active_entity(conn, "quotes", quote_id)
@@ -107,10 +115,7 @@ class OrderService:
                 raise DataConflictError("已有收款分配的报价不能直接编辑")
             if not get_active_entity(conn, "batches", batch_id):
                 raise NotFoundError("库存批次不存在或已删除")
-            if customer_id is not None and not get_active_entity(
-                conn, "customers", customer_id
-            ):
-                raise NotFoundError("客户不存在或已删除")
+            customer_id = CustomerService.resolve_for_quote(conn, customer_id, customer_name)
             update_quote_record(
                 conn,
                 quote_id,

@@ -3,6 +3,7 @@ import os
 import re
 from datetime import datetime
 
+from src.ui.document_submission import guarded_action
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QFormLayout,
     QTableWidget, QTableWidgetItem, QPushButton, QLabel,
@@ -26,9 +27,12 @@ from src.models.queries import (
 from src.services.party_service import CustomerService
 from src.models.finance_queries import list_financial_accounts
 from src.ui.display_labels import format_operation_object
-from src.utils.money import cents_to_yuan, format_yuan
+from src.utils.money import cents_to_decimal, cents_to_yuan, format_yuan
 from src.utils.shipment_flow import parse_sn_input, validate_sn
-from src.models.queries import find_sn_batch_matches
+from src.models.queries import shipment_sn_index
+from src.ui.inputs import MoneyEdit, guard_inputs, fill_customers, selected_customer
+from src.utils.shipment_flow import inspect_sns
+from src.models.inventory_repository import normalize_sn_list
 
 
 from src.ui.utils import _validate_date
@@ -59,6 +63,7 @@ class ShipmentDialog(QDialog):
         super().__init__(parent)
         self.quote = quote
         self.batches = batches or []
+        self.sn_index, self.occupied = shipment_sn_index(db_path)
         self.db_path = db_path
         self.setWindowTitle("确认出库")
         self.setMinimumWidth(760)
@@ -131,17 +136,56 @@ class ShipmentDialog(QDialog):
         layout.addRow("备注:", self.remark_edit)
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("确认出库")
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
         buttons.button(QDialogButtonBox.StandardButton.Ok).setAutoDefault(False)
         buttons.accepted.connect(self._validate_and_accept)
         buttons.rejected.connect(self.reject)
         layout.addRow(buttons)
 
+        guard_inputs(self, self.scan_edit, *(row[2] for row in self.allocation_rows))
+        self.scan_edit.setFocus()
+        clear_scans = QPushButton("清空粘贴框")
+        clear_scans.setAutoDefault(False)
+        clear_scans.clicked.connect(self.paste_edit.clear)
+        paste_row.addWidget(clear_scans)
+        self.paste_edit.setTabChangesFocus(True)
+        self.setTabOrder(self.scan_edit, self.paste_edit)
+        self.setTabOrder(self.paste_edit, paste_button)
+        self.scan_summary.setTextFormat(Qt.TextFormat.PlainText)
+        self.scan_summary.setText(f"预计 {quote.get('quote_quantity', 1)}　已录入 0　有效 0　重复 0　异常 0")
+        for _, _, edit in self.allocation_rows:
+            edit.returnPressed.connect(lambda e=edit: e.insert(","))
+
     def _sync_quantity_from_sns(self):
-        for _, quantity_edit, sn_edit in self.allocation_rows:
-            count = len(parse_sn_input(sn_edit.text()))
-            if count != quantity_edit.value():
-                quantity_edit.setValue(min(count, quantity_edit.maximum()))
+        # Only update the edited batch. Manual quantities on other rows must survive.
+        for _, spin, edit in self.allocation_rows:
+            if edit is self.sender():
+                spin.setValue(len(parse_sn_input(edit.text(), deduplicate=False)))
         self._update_allocation_summary()
+        _, errors, summary = self._inspect_allocations()
+        self._feedback(summary, errors)
+
+    def _feedback(self, summary, errors):
+        self.scan_summary.setStyleSheet("color:#9A3412" if errors else "color:#166534")
+        self.scan_summary.setText("\n".join([summary, *errors[:4]]))
+        self.scan_summary.setToolTip("\n".join(errors))
+
+    def _inspect_allocations(self):
+        raw = "\n".join(edit.text() for _, _, edit in self.allocation_rows)
+        values, errors, summary = inspect_sns(raw, self.quote.get("quote_quantity", 1),
+                                              optional=True, legacy=self.sn_index, check_count=False)
+        for batch, spin, edit in self.allocation_rows:
+            tokens = parse_sn_input(edit.text(), deduplicate=False)
+            source = set(normalize_sn_list(batch.get("sn_list")))
+            if tokens and len(tokens) != spin.value():
+                errors.append(f"批次 #{batch['id']} 的 SN 数量与出库数量不符")
+            for sn in tokens:
+                if (sn, batch.get("product_id")) in self.occupied:
+                    errors.append(f"{sn} 已出库")
+                elif sn not in source and (len(source) == batch["quantity"] or sn in self.sn_index):
+                    errors.append(f"{sn} 不属于批次 #{batch['id']}")
+        return values, errors, summary
 
     def _update_allocation_summary(self):
         quantity = self.quote.get("quote_quantity", 1) or 1
@@ -153,83 +197,67 @@ class ShipmentDialog(QDialog):
         )
 
     def _consume_paste_input(self):
-        raw = self.paste_edit.toPlainText()
-        self.paste_edit.clear()
-        self._consume_scans(raw)
+        if self._consume_scans(self.paste_edit.toPlainText()):
+            self.paste_edit.clear()
 
     def _consume_scan_input(self):
         raw = self.scan_edit.text()
+        if not self._consume_scans(raw) and raw.strip():
+            # Keep failed scans editable without swallowing the next barcode.
+            existing = self.paste_edit.toPlainText()
+            self.paste_edit.setPlainText(existing + ("\n" if existing else "") + raw)
         self.scan_edit.clear()
-        self._consume_scans(raw)
+        self.scan_edit.setFocus()
 
-    def _consume_scans(self, raw: str):
-        """Route only the newly scanned tokens; Enter never accepts the dialog."""
-        tokens = parse_sn_input(raw)
-        if not tokens:
-            return
-        assigned_sns = {
-            sn for _, _, edit in self.allocation_rows
-            for sn in parse_sn_input(edit.text())
-        }
-        messages = []
+    def _consume_scans(self, raw):
+        tokens, errors, summary = inspect_sns(raw, self.quote.get("quote_quantity", 1),
+                                              legacy=self.sn_index, check_count=False)
+        rows = {b["id"]: (b, spin, edit) for b, spin, edit in self.allocation_rows}
+        assigned = {sn for _, _, edit in self.allocation_rows
+                    for sn in parse_sn_input(edit.text(), deduplicate=False)}
+        additions = {}
         for sn in tokens:
-            valid, reason = validate_sn(sn)
-            if not valid:
-                messages.append(f"{sn}：{reason}")
-                continue
-            if sn in assigned_sns:
-                messages.append(f"{sn}：重复扫码，未重复加入")
-                continue
-            matches = find_sn_batch_matches(sn, self.db_path)
-            current = [
-                (batch, spin, edit) for batch, spin, edit in self.allocation_rows
-                if batch["id"] in {item["id"] for item in matches}
-            ]
-            if not matches:
-                messages.append(f"{sn}：未知 SN，请手工选择批次")
-                continue
-            if not current:
-                source = matches[0]
-                messages.append(
-                    f"{sn}：属于其他机型 {source['series']} {source.get('cpu') or ''}，未加入"
-                )
-                continue
-            if len(current) != 1:
-                messages.append(f"{sn}：来源有多个批次，请手工选择")
-                continue
-            batch, spin, edit = current[0]
-            if spin.value() >= spin.maximum():
-                messages.append(f"{sn}：批次#{batch['id']}库存不足，未加入")
-                continue
-            values = parse_sn_input(edit.text())
-            edit.setText(",".join([*values, sn]))
-            assigned_sns.add(sn)
-            messages.append(f"{sn}：已定位批次#{batch['id']}")
-        self.scan_summary.setText("；".join(messages[-8:]))
-        self._update_allocation_summary()
+            ids = self.sn_index.get(sn, set())
+            matches = ids & rows.keys()
+            if sn in assigned:
+                errors.append(f"{sn} 重复扫码")
+            elif not matches:
+                errors.append(f"{sn} 属于其他机型" if ids else f"{sn} 未知，请手工核对批次")
+            elif len(matches) != 1:
+                errors.append(f"{sn} 对应多个批次，请手工核对")
+            else:
+                batch_id, = matches
+                batch, spin, edit = rows[batch_id]
+                if (sn, batch.get("product_id")) in self.occupied:
+                    errors.append(f"{sn} 已出库")
+                else:
+                    additions.setdefault(batch_id, []).append(sn)
+        for bid, sns in additions.items():
+            _, spin, edit = rows[bid]
+            if len(parse_sn_input(edit.text(), deduplicate=False)) + len(sns) > spin.maximum():
+                errors.append(f"批次 #{bid} 库存不足")
+        if errors:
+            self._feedback(summary + "　本组未加入", errors)
+            return False
+        for bid, sns in additions.items():
+            _, _, edit = rows[bid]
+            edit.setText(",".join(filter(None, [edit.text(), *sns])))
+        return True
 
     def _validate_and_accept(self):
-        quantity = self.quote.get("quote_quantity", 1) or 1
-        allocations = self._allocations()
-        if sum(item["quantity"] for item in allocations) != quantity:
-            QMessageBox.warning(self, "提示", f"批次分配合计必须等于 {quantity} 台")
-            return
-        all_sns = []
-        for item in allocations:
-            sn_list = parse_sn_input(item["sn_list"])
-            if sn_list and len(sn_list) != item["quantity"]:
-                QMessageBox.warning(
-                    self, "提示", f"批次#{item['batch_id']}的SN数量必须等于出库数量"
-                )
+        for edit, raw in ((self.scan_edit, self.scan_edit.text()),
+                          (self.paste_edit, self.paste_edit.toPlainText())):
+            if raw.strip():
+                self.scan_summary.setText("仍有未加入的 SN，请核对后加入，或清除未使用的内容。")
+                edit.setFocus()
                 return
-            for sn in sn_list:
-                valid, reason = validate_sn(sn)
-                if not valid:
-                    QMessageBox.warning(self, "SN格式错误", f"序列号格式不正确: {sn}\n{reason}")
-                    return
-            all_sns.extend(sn_list)
-        if len(set(all_sns)) != len(all_sns):
-            QMessageBox.warning(self, "提示", "同一 SN 不能分配到多个批次")
+        _, errors, summary = self._inspect_allocations()
+        if errors:
+            self._feedback(summary, errors)
+            return
+        quantity = self.quote.get("quote_quantity", 1) or 1
+        if sum(item["quantity"] for item in self._allocations()) != quantity:
+            QMessageBox.warning(self, "提示", f"批次分配合计必须等于 {quantity} 台")
             return
         self.accept()
 
@@ -241,7 +269,7 @@ class ShipmentDialog(QDialog):
                 result.append({
                     "batch_id": batch["id"],
                     "quantity": quantity,
-                    "sn_list": ",".join(parse_sn_input(sn_edit.text().strip())),
+                    "sn_list": ",".join(parse_sn_input(sn_edit.text(), deduplicate=False)),
                 })
         return result
 
@@ -493,7 +521,7 @@ class StatementDialog(QDialog):
         self.customer_combo.setPlaceholderText("选择或输入客户...")
         customers = list_customers()
         for c in customers:
-            self.customer_combo.addItem(c["name"], c["id"])
+            self.customer_combo.addItem(f"{c['name']} #{c['id']}", c["id"])
         top_row.addWidget(self.customer_combo)
 
         top_row.addWidget(QLabel("开始:"))
@@ -528,7 +556,7 @@ class StatementDialog(QDialog):
         self.statement_table.setAlternatingRowColors(True)
         self.statement_table.setColumnCount(11)
         self.statement_table.setHorizontalHeaderLabels(
-            ["日期", "机型", "CPU", "数量", "购入价", "报价", "毛利", "状态", "已收款", "待收款", "备注"]
+            ["日期", "机型", "CPU", "数量", "购入价", "报价", "估算毛利", "状态", "已分配", "订单未结", "备注"]
         )
         self.statement_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.statement_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -538,20 +566,30 @@ class StatementDialog(QDialog):
     def _query(self):
         customer_name = self.customer_combo.currentText().strip()
         customer_id = self.customer_combo.currentData()
-        if not customer_id and customer_name:
-            matched = list_customers(customer_name)
-            if matched:
-                customer_id = matched[0]["id"]
-            else:
-                QMessageBox.warning(self, "提示", "未找到该客户")
+        if customer_name != self.customer_combo.itemText(self.customer_combo.currentIndex()):
+            matched = [c for c in list_customers(customer_name) if c["name"] == customer_name]
+            if len(matched) != 1:
+                QMessageBox.warning(self, "提示", "请从列表选择唯一客户并核对 ID")
                 return
+            customer_id = matched[0]["id"]
         if not customer_id:
             QMessageBox.warning(self, "提示", "请选择客户")
             return
 
         date_from = self.date_from.date().toString("yyyy-MM-dd")
         date_to = self.date_to.date().toString("yyyy-MM-dd")
+        from src.models.finance_queries import list_counterparty_balances
+        from src.ui.utils import party_summary
+        if date_from > date_to:
+            QMessageBox.warning(self, "日期错误", "开始日期不能晚于结束日期")
+            self.date_from.setFocus()
+            return
         self._records = get_customer_statement(customer_id, date_from, date_to)
+        rows = list_counterparty_balances("customer", party_id=customer_id, include_settled=True)
+        self._party = f"{rows[0]['name']} #{customer_id}" if rows else f"客户 #{customer_id}"
+        self._current = party_summary(rows[0] if rows else None)
+        self._range = f"按报价日 {date_from} 至 {date_to}，仅汇总已出库订单（含已收款、已全退）"
+        self.summary_label.setWordWrap(True)
 
         self.statement_table.setRowCount(len(self._records))
         total_cost = 0
@@ -565,6 +603,7 @@ class StatementDialog(QDialog):
             total_amount = r.get("net_total_cents", quote_price * quantity) or 0
             net_quantity = max(quantity - (r.get("returned_quantity", 0) or 0), 0)
             profit = (quote_price - purchase_price) * net_quantity
+            shipped = r.get("status") in ("已出库", "已收款", "已全退")
             pending = total_amount - received
 
             self.statement_table.setItem(i, 0, QTableWidgetItem(r.get("quote_date", "")))
@@ -578,45 +617,51 @@ class StatementDialog(QDialog):
             self.statement_table.setItem(i, 6, profit_item)
             self.statement_table.setItem(i, 7, QTableWidgetItem(r.get("status", "")))
             self.statement_table.setItem(i, 8, QTableWidgetItem(format_yuan(received)))
-            self.statement_table.setItem(i, 9, QTableWidgetItem(format_yuan(pending) if pending > 0 else "已结清"))
+            self.statement_table.setItem(i, 9, QTableWidgetItem(format_yuan(pending) if pending > 0 and shipped else ("已结清" if shipped else "—")))
             merged_remark = " | ".join(filter(None, [r.get("batch_remark", "") or "", r.get("remark", "") or ""]))
             self.statement_table.setItem(i, 10, QTableWidgetItem(merged_remark))
 
-            total_cost += purchase_price * net_quantity
-            total_sale += total_amount
-            total_received += received
+            if shipped:
+                total_cost += purchase_price * net_quantity
+                total_sale += total_amount
+                total_received += received
 
         self.statement_table.resizeColumnsToContents()
 
         total_pending = total_sale - total_received
         self.summary_label.setText(
-            f"客户: {customer_name} | 总购入: {format_yuan(total_cost)} | "
-            f"总金额: {format_yuan(total_sale)} | 已收款: {format_yuan(total_received)} | "
-            f"待收款: {format_yuan(total_pending)} | 总毛利: {format_yuan(total_sale - total_cost)}"
+            f"{self._party}　{self._current}\n{self._range}\n"
+            f"订单净额 {format_yuan(total_sale, decimals=2)}　已分配 {format_yuan(total_received, decimals=2)}　"
+            f"订单未结 {format_yuan(total_pending, decimals=2)}"
         )
 
+    @guarded_action
     def _export_excel(self):
-        if not hasattr(self, '_records') or not self._records:
+        if not hasattr(self, "_records"):
             QMessageBox.warning(self, "提示", "请先查询数据")
             return
-        customer_name = self.customer_combo.currentText().strip()
-        output = export_statement_to_excel(self._records, customer_name)
+        try:
+            output = export_statement_to_excel(self._records, self._party, self._current, self._range)
+        except OSError as exc:
+            QMessageBox.warning(self, "导出失败", str(exc))
+            return
         QMessageBox.information(self, "导出成功", f"对账单已导出:\n{output}")
 
 
-def export_statement_to_excel(records, customer_name):
+def export_statement_to_excel(records, customer_name, current="", period=""):
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 
     desktop = os.path.join(os.path.expanduser("~"), "Desktop")
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    output_path = os.path.join(desktop, f"对账单_{customer_name}_{timestamp}.xlsx")
+    safe_name = re.sub(r'[\\/:*?"<>|]', "_", customer_name)
+    output_path = os.path.join(desktop, f"对账单_{safe_name}_{timestamp}.xlsx")
 
     wb = Workbook()
     ws = wb.active
     ws.title = "对账单"
 
-    headers = ["日期", "机型", "CPU", "数量", "购入价", "报价", "净金额", "毛利", "状态", "已收款", "待收款", "备注"]
+    headers = ["日期", "机型", "CPU", "数量", "购入价", "报价", "净金额", "估算毛利", "状态", "已分配", "订单未结", "备注"]
     header_font = Font(bold=True, size=11, color="FFFFFF")
     header_fill = PatternFill(start_color="4472C4", end_color="4472C4", fill_type="solid")
     header_alignment = Alignment(horizontal="center", vertical="center")
@@ -645,6 +690,7 @@ def export_statement_to_excel(records, customer_name):
         total_amount = r.get("net_total_cents", quote_price * quantity) or 0
         net_quantity = max(quantity - (r.get("returned_quantity", 0) or 0), 0)
         profit = (quote_price - purchase_price) * net_quantity
+        shipped = r.get("status") in ("已出库", "已收款", "已全退")
         pending = total_amount - received
         merged_remark = " | ".join(filter(None, [r.get("batch_remark", "") or "", r.get("remark", "") or ""]))
 
@@ -652,7 +698,7 @@ def export_statement_to_excel(records, customer_name):
             r.get("quote_date", ""), r.get("series", ""), r.get("cpu", ""),
             quantity, cents_to_yuan(purchase_price), cents_to_yuan(quote_price),
             cents_to_yuan(total_amount), cents_to_yuan(profit), r.get("status", ""),
-            cents_to_yuan(received), cents_to_yuan(pending) if pending > 0 else "已结清",
+            cents_to_yuan(received), cents_to_yuan(pending) if pending > 0 and shipped else ("已结清" if shipped else "—"),
             merged_remark,
         ]
         for col_idx, val in enumerate(row_data, 1):
@@ -663,13 +709,14 @@ def export_statement_to_excel(records, customer_name):
             if row_idx % 2 == 0:
                 cell.fill = alt_fill
 
-        total_cost += purchase_price * net_quantity
-        total_sale += total_amount
-        total_received += received
+        if shipped:
+            total_cost += purchase_price * net_quantity
+            total_sale += total_amount
+            total_received += received
 
     summary_row = len(records) + 2
     summary_data = [
-        "合计", "", "", "",
+        "出库合计", "", "", "",
         cents_to_yuan(total_cost), "", cents_to_yuan(total_sale),
         cents_to_yuan(total_sale - total_cost), "",
         cents_to_yuan(total_received), cents_to_yuan(total_sale - total_received), "",
@@ -683,6 +730,9 @@ def export_statement_to_excel(records, customer_name):
     for i, w in enumerate(col_widths, 1):
         ws.column_dimensions[chr(64 + i)].width = w
 
+    for n, text in enumerate((customer_name, period, current), summary_row + 2):
+        ws.merge_cells(start_row=n, start_column=1, end_row=n, end_column=12)
+        ws.cell(n, 1, text)
     ws.freeze_panes = "A2"
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
     wb.save(output_path)
@@ -832,12 +882,8 @@ class QuoteEditDialog(QDialog):
         layout = QFormLayout(self)
         layout.setContentsMargins(16, 16, 16, 16)
 
-        self.price_spin = QDoubleSpinBox()
-        self.price_spin.setDecimals(0)
-        self.price_spin.setRange(0, 999999999)
-        self.price_spin.setPrefix("¥ ")
-        self.price_spin.setValue(0)
-
+        self.price_spin = MoneyEdit()
+        customer_id = quote.get("customer_id") if quote else customer_id
         self.date_edit = QDateEdit()
         self.date_edit.setDate(QDate.currentDate())
         self.date_edit.setCalendarPopup(True)
@@ -875,7 +921,7 @@ class QuoteEditDialog(QDialog):
 
         if quote:
             self.price_spin.setValue(
-                cents_to_yuan(quote.get("quote_price_cents", 0))
+                cents_to_decimal(quote.get("quote_price_cents", 0))
             )
             self.quantity_spin.setValue(quote.get("quote_quantity", 1))
             if quote.get("quote_date"):
@@ -928,12 +974,15 @@ class QuoteEditDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addRow(buttons)
 
+        guard_inputs(self, self.sn_edit)
+        self.price_spin.setFocus()
+
     def _load_customers(self):
-        customers = list_customers()
-        for c in customers:
-            self.customer_combo.addItem(c["name"], c["id"])
+        fill_customers(self.customer_combo, list_customers())
 
     def _validate_and_accept(self):
+        if not self.price_spin.check():
+            return
         date_str = self.date_edit.date().toString("yyyy-MM-dd")
         valid, msg = _validate_date(date_str)
         if not valid:
@@ -942,11 +991,9 @@ class QuoteEditDialog(QDialog):
         self.accept()
 
     def get_data(self):
-        customer_name = self.customer_combo.currentText().strip()
-        customer_id = self.customer_combo.currentData()
-        if not customer_id and customer_name:
-            customer_id = CustomerService().create(name=customer_name)
+        customer_id, customer_name = selected_customer(self.customer_combo)
         return {
+            "customer_name": customer_name,
             "quote_price": self.price_spin.value(),
             "quote_quantity": self.quantity_spin.value(),
             "quote_date": self.date_edit.date().toString("yyyy-MM-dd"),

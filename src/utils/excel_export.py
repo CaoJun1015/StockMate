@@ -295,20 +295,13 @@ def export_finance_to_excel(
         rows = list_counterparty_balances(kind, db_path)
         sheet(
             name,
-            ["对象", "余额（元）", "性质", "未结项目", "最早未结日", "微信", "电话"],
+            ["对象", "主体 ID", "未结金额（元）", "可用预收 / 预付（元）", "净往来（元）", "性质", "未结项目", "最早未结日", "微信", "电话"],
             [
                 [
                     row["name"],
-                    float(cents_to_yuan(abs(row["balance_cents"]))),
-                    (
-                        "应收"
-                        if kind == "customer" and row["balance_cents"] > 0
-                        else "预收"
-                        if kind == "customer"
-                        else "应付"
-                        if row["balance_cents"] > 0
-                        else "预付"
-                    ),
+                    row["id"], cents_to_yuan(row["open_cents"]),
+                    cents_to_yuan(row["advance_cents"]), cents_to_yuan(row["balance_cents"]),
+                    row["status"],
                     row.get("open_item_count") or 0,
                     row.get("oldest_open_date") or "",
                     row.get("wechat") or "",

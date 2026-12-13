@@ -508,6 +508,10 @@ def adjust_customer_balance(
     )
 
 
+def customers_named(conn, name):
+    return conn.execute("SELECT id,deleted_at FROM customers WHERE name=? ORDER BY id", (name,)).fetchall()
+
+
 def insert_customer(
     conn: sqlite3.Connection,
     *,

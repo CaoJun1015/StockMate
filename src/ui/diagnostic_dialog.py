@@ -174,7 +174,13 @@ def refreshed(fn):
         started = time.monotonic()
         diag.emit("refresh.started", "started", page=page, trigger=trigger)
         try:
-            result = fn(widget, *(args if accepts_positional else ()), **kwargs)
+            if kwargs.pop("defer_refresh", False):
+                widget.refresh_pending = True
+                diag.refresh_details.set({"error_code": "REFRESH_DEFERRED"})
+                result = None
+            else:
+                result = fn(widget, *(args if accepts_positional else ()), **kwargs)
+                widget.refresh_pending = False
         except Exception as exc:
             diag.emit("refresh.completed", "failed", page=page, exc=exc, error_code="REFRESH_FAILED")
             if independent:

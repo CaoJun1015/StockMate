@@ -59,7 +59,7 @@ def validate_sn(sn):
     if len(sn) > 30:
         return False, f"SN 过长（{len(sn)} 位），请检查是否多扫了"
     if not re.match(r'^[A-Za-z0-9\-\.]+$', sn):
-        return False, f"SN 包含非法字符，只允许字母、数字、短横线"
+        return False, f"SN 包含非法字符，只允许字母、数字、短横线和点号"
     return True, "OK"
 
 
@@ -155,21 +155,32 @@ def check_sn_duplicates(sn_list, existing_sn_text=""):
     }
 
 
-def check_draft(raw, expected=None):
-    """Validate the complete input before copying anything to the clipboard."""
-    values = parse_sn_input(raw, deduplicate=False)
-    result = validate_sn_list(list(dict.fromkeys(values)), expected)
-    seen = set()
-    errors = [f"{sn} · {why}" for sn, why in result["invalid"]]
-    for sn in values:
+def inspect_sns(raw, expected=None, *, optional=False, legacy=(), check_count=True):
+    """Preserve token order and duplicates. Never normalize historical identifiers."""
+    tokens = parse_sn_input(raw, deduplicate=False)
+    seen, errors, valid, duplicate = set(), [], [], 0
+    for n, sn in enumerate(tokens, 1):
+        ok, reason = validate_sn(sn)
         if sn in seen:
-            errors.append(f"{sn} · 重复扫描")
+            duplicate += 1
+            errors.append(f"第 {n} 条 {sn} · 重复扫描")
+        elif not ok and sn not in legacy:
+            errors.append(f"第 {n} 条 {sn} · {reason}")
+        else:
+            valid.append(sn)
         seen.add(sn)
-    if not values:
+    invalid = len(errors) - duplicate
+    if not tokens and not optional:
         errors.append("请输入 SN")
-    if not result["count_ok"]:
-        errors.append("请核实期望数量")
-    return values, errors, result["message"]
+    if check_count and expected is not None and (tokens or not optional) and len(valid) != expected:
+        errors.append(f"需要 {expected} 条有效 SN，当前 {len(valid)} 条")
+    summary = (f"预计 {expected if expected is not None else '未指定'}　已录入 {len(tokens)}　"
+               f"有效 {len(valid)}　重复 {duplicate}　异常 {invalid}")
+    return valid, errors, summary
+
+
+def check_draft(raw, expected=None):
+    return inspect_sns(raw, expected)
 
 
 def generate_shipment_receipt(quote, sn_list, batch_info=None):

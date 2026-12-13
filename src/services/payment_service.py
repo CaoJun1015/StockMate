@@ -9,7 +9,6 @@ from datetime import date
 from src.models.connection import connect, transaction
 from src.models.finance_repository import (
     account_balance_cents,
-    party_balance_cents,
     add_supplier_payment_allocation,
     find_ledger_entry_by_key,
     list_payment_refunds,
@@ -32,6 +31,8 @@ from src.models.repositories import (
     sync_quote_payment_state,
 )
 from src.services.business_request import BusinessRequest
+from src.services.funds import FundsImpact, funds_audit as _funds_audit
+from src.models.finance_queries import counterparty_rows
 from src.services.exceptions import DataConflictError, NotFoundError, ValidationError
 from src.services.ledger_posting_service import LedgerPostingService
 
@@ -52,17 +53,6 @@ class Allocation:
 
 
 @dataclass(frozen=True)
-class FundsImpact:
-    account_id: int
-    account_name: str
-    before_cents: int
-    after_cents: int
-    amount_cents: int
-    original_id: int | None = None
-    restored_cents: int = 0
-
-
-@dataclass(frozen=True)
 class PaymentPreview:
     customer: bool
     owner_id: int
@@ -74,6 +64,8 @@ class PaymentPreview:
     rows: tuple[Allocation, ...]
     unapplied_cents: int
     quote_id: int | None
+    open_cents: int
+    advance_cents: int
 
 
 class PreviewChanged(DataConflictError):
@@ -88,10 +80,6 @@ def _funds(conn, account, amount, customer, original=None):
     after = before + (amount - restored if customer else restored - amount)
     return FundsImpact(account["id"], account["name"], before, after, amount,
                        original["id"] if original else None, restored)
-
-
-def _funds_audit(impact, confirmed):
-    return {"funds": asdict(impact), "negative_confirmed": bool(confirmed and impact.after_cents < 0)}
 
 
 def _plan(conn, customer, owner_id, amount, quote_id=None):
@@ -149,8 +137,11 @@ class PaymentService:
         if not party:
             raise NotFoundError("客户不存在或已删除" if customer else "供应商不存在或已删除")
         rows, remaining = _plan(conn, customer, owner_id, amount, quote_id)
-        return PaymentPreview(customer, owner_id, party["name"], party_balance_cents(conn, customer, owner_id),
-                              pay_date, remark, _funds(conn, account, amount, customer), rows, remaining, quote_id)
+        summary, = counterparty_rows(conn, "customer" if customer else "supplier",
+                                     include_settled=True, party_id=owner_id)
+        return PaymentPreview(customer, owner_id, party["name"], summary["balance_cents"],
+                              pay_date, remark, _funds(conn, account, amount, customer), rows, remaining,
+                              quote_id, summary["open_cents"], summary["advance_cents"])
 
     def preview_customer_payment(self, customer_id, amount_cents, pay_date, *, account_id, remark="", quote_id=None):
         with closing(connect(self.db_path, read_only=True)) as conn:

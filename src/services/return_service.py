@@ -34,6 +34,7 @@ from src.models.repositories import (
     log_operation,
     sync_quote_payment_state,
 )
+from src.services.funds import impact_for, verify_funds
 from src.services.business_request import BusinessRequest, document_id
 from src.services.exceptions import (
     DataConflictError,
@@ -260,6 +261,7 @@ class ReturnService:
         cash_refund_cents: int = 0,
         restock_allocations: list[dict] | None = None,
         operation_id: str | None = None,
+        expected_funds=None, confirm_negative=False,
     ) -> int:
         if not reason.strip():
             raise ValidationError("退货原因不能为空")
@@ -277,6 +279,8 @@ class ReturnService:
                 cash_refund_cents=cash_refund_cents,
                 restock_allocations=restock_allocations,
             )
+            funds = verify_funds(impact_for(conn, refund_account_id, -cash_refund_cents),
+                                 expected_funds, confirm_negative) if cash_refund_cents else {}
             quote = prepared["quote"]
             account = prepared["account"]
             selected = prepared["selected"]
@@ -408,6 +412,7 @@ class ReturnService:
                     "cost_cents": cost_cents,
                     "restock": restock,
                     "cash_refund_cents": cash_refund_cents,
+                    **funds,
                     "account_name": account["name"] if account else None,
                     "allocations": [
                         {

@@ -2,6 +2,7 @@
 from datetime import date
 from math import ceil
 
+from src.ui.document_submission import guarded_action
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout,
     QTableWidget, QTableWidgetItem,
@@ -214,16 +215,17 @@ class RecordTab(QWidget):
     @refreshed
     def refresh_records(self, *, skip_if_unchanged=False, page=None):
         filters = self._filters()
-        if skip_if_unchanged and filters == self._last_filter_key:
+        if skip_if_unchanged and not getattr(self, "refresh_pending", False) and filters == self._last_filter_key:
             diagnostics.refresh_details.set({"error_code": "UNCHANGED_FILTER"})
             return
         refresh_totals = page is None or filters != self._last_filter_key
-        self._page = 0 if refresh_totals else page
+        self._page = 0 if filters != self._last_filter_key else (self._page if page is None else page)
         visible_quotes, totals = quote_page(*filters, limit=self._page_size,
             offset=self._page * self._page_size, include_summary=refresh_totals)
         if self._page and not visible_quotes:
-            self._page = 0
-            visible_quotes, totals = quote_page(*filters, limit=self._page_size, offset=0, include_summary=True)
+            self._page = max(0, ceil((totals["count"] if totals else self._total_count) / self._page_size) - 1)
+            visible_quotes, totals = quote_page(*filters, limit=self._page_size,
+                offset=self._page * self._page_size, include_summary=True)
         diagnostics.refresh_details.set({"row_count": len(visible_quotes)})
         self._page_quotes = visible_quotes
         self._last_filter_key = filters
@@ -414,7 +416,7 @@ class RecordTab(QWidget):
                     self.order_service.update_quote(
                         quote_id,
                         batch_id=data["batch_id"],
-                        customer_id=data["customer_id"],
+                        customer_id=data["customer_id"], customer_name=data["customer_name"],
                         quote_price_cents=yuan_to_cents(data["quote_price"]),
                         quote_quantity=data["quote_quantity"],
                         quote_date=data["quote_date"],
@@ -482,6 +484,7 @@ class RecordTab(QWidget):
             self.refresh_records()
 
     @tracked("shipment", query=False)
+    @guarded_action
     def on_ship_quote(self):
         row = self.record_table.currentRow()
         if row < 0:
@@ -533,6 +536,7 @@ class RecordTab(QWidget):
             refresh_saved_document(self, self.main.refresh_after_write)
 
     @tracked("receipt_payment", query=False)
+    @guarded_action
     def on_receive_payment(self):
         row = self.record_table.currentRow()
         if row < 0:
@@ -557,6 +561,7 @@ class RecordTab(QWidget):
                     customer=True, owner_id=quote["customer_id"], quote_id=quote_id)
 
     @tracked("sale_return", query=False)
+    @guarded_action
     def on_return_sale(self):
         row = self.record_table.currentRow()
         if row < 0:
@@ -604,7 +609,7 @@ class RecordTab(QWidget):
         data = dialog.get_data()
         try:
             submit_document(self, self.return_service.return_sale,
-                quote_id,
+                quote_id, **dialog.funds_args,
                 quantity=data["quantity"],
                 operation_id=operation_id,
                 return_date=data["date"],
@@ -836,8 +841,9 @@ class RecordTab(QWidget):
 
     def on_export_excel(self):
         """从菜单/工具栏导出全部记录"""
-        self.main.tabs.setCurrentIndex(2)  # 切到报价记录 tab
-        QMessageBox.information(self, "提示", "请切换到「报价记录」标签页，筛选后点击「导出为 Excel」")
+        self.main.tabs.setCurrentWidget(self)
+        self.export_records_btn.setFocus()
+        self.main.statusBar().showMessage("请核对筛选范围，再点击“导出 Excel”。", 3500)
 
     # -------------------------------------------------------
     # Skill: SN 批量校验与出库单生成
@@ -875,11 +881,13 @@ class RecordTab(QWidget):
         check_btn = QPushButton("校验SN")
         def on_check():
             values, errors, summary = check_draft(sn_input.toPlainText(), qty_spin.value() or None)
-            result_area.setPlainText("\n".join([summary, *errors, *([] if errors else values)]))
+            result_area.setPlainText("\n".join([summary, *errors, *values]))
             return None if errors else values
 
-        sn_input.textChanged.connect(result_area.clear)
-        qty_spin.valueChanged.connect(result_area.clear)
+        sn_input.textChanged.connect(on_check)
+        qty_spin.valueChanged.connect(on_check)
+        sn_input.setFocus()
+        sn_input.setTabChangesFocus(True)
         check_btn.clicked.connect(on_check)
         receipt_btn = QPushButton("生成并复制出库单草稿")
 
@@ -898,11 +906,14 @@ class RecordTab(QWidget):
             )
             clipboard = QApplication.clipboard()
             clipboard.setText(receipt)
-            QMessageBox.information(self, "已复制出库单草稿", "仅生成单据，尚未扣减库存或记账。正式出库请到「报价记录 → 出库」。")
+            self.window().statusBar().showMessage("已复制出库单草稿，尚未扣减库存或记账", 3000)
 
         receipt_btn.clicked.connect(on_receipt)
         close_btn = QPushButton("关闭")
         close_btn.clicked.connect(dlg.reject)
+        clear_btn = QPushButton("清空")
+        clear_btn.clicked.connect(sn_input.clear)
+        btn_row.addWidget(clear_btn)
         btn_row.addWidget(check_btn)
         btn_row.addWidget(receipt_btn)
         btn_row.addStretch()

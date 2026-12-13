@@ -7,7 +7,7 @@ from src.models.connection import transaction
 from src.models.repositories import (
     audit,
     get_active_entity,
-    insert_customer,
+    insert_customer, customers_named,
     insert_supplier,
     find_suppliers_by_exact_name,
     log_operation,
@@ -59,6 +59,27 @@ class CustomerService:
             )
             log_operation(conn, "新增客户", "customers", customer_id, f"名称={name}")
             return customer_id
+
+    @staticmethod
+    def resolve_for_quote(conn, customer_id, name):
+        if customer_id is not None:
+            current = get_active_entity(conn, "customers", customer_id)
+            if not current or (name is not None and current["name"] != name):
+                raise ValidationError("客户已变更，请重新选择")
+            return customer_id
+        if not name or not name.strip():
+            return None
+        name = name.strip()
+        matches = customers_named(conn, name)
+        active = [c["id"] for c in matches if c["deleted_at"] is None]
+        if len(active) == 1:
+            return active[0]
+        if matches:
+            raise ValidationError("客户同名或已删除，请选择具体客户并核对 ID")
+        customer_id = insert_customer(conn, name=name)
+        audit(conn, "customers", customer_id, "create", after={"name": name})
+        log_operation(conn, "新增客户", "customers", customer_id, f"名称={name}")
+        return customer_id
 
     def update(
         self,
@@ -160,7 +181,7 @@ class SupplierService:
         return supplier_id
 
     @staticmethod
-    def resolve_for_receipt(conn, name, supplier_id=None, selected_name=None):
+    def resolve_for_receipt(conn, name, supplier_id=None, selected_name=None, *, preview=False):
         if not isinstance(name, str):
             raise ValidationError("供应商名称必须为文本")
         name = name.strip()
@@ -182,6 +203,8 @@ class SupplierService:
             return active[0]["id"]
         if matches:
             raise ValidationError("存在同名已删除供应商，请到供应商管理核实或恢复", diagnostic_code="SUPPLIER_DELETED")
+        if preview:
+            return None
         created = SupplierService.create_in_connection(conn, name=name)
         diagnostics.emit("supplier.resolved", "created", entity_id=created, name_matches=False)
         return created

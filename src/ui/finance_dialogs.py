@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from src import diagnostics
+from src.ui.inputs import MoneyEdit, guard_inputs
 from src.ui.diagnostic_dialog import error_dialog
 from collections import Counter
 
@@ -14,7 +15,6 @@ from PyQt6.QtWidgets import (
     QDateEdit,
     QDialog,
     QDialogButtonBox,
-    QDoubleSpinBox,
     QFormLayout,
     QLabel,
     QLineEdit,
@@ -36,6 +36,7 @@ from src.models.queries import list_customers, list_suppliers
 from src.services.finance_service import DEFAULT_ACCOUNT_NAMES
 from src.services.exceptions import ServiceError
 from src.utils.money import format_yuan
+from src.utils.shipment_flow import inspect_sns, parse_sn_input
 
 
 def _restore_last_account(combo: QComboBox) -> None:
@@ -57,16 +58,16 @@ def _remember_account(combo: QComboBox) -> None:
         ).setValue("finance/last_account_id", account_id)
 
 
-def _money_spin(*, allow_negative: bool = False) -> QDoubleSpinBox:
-    spin = QDoubleSpinBox()
-    spin.setDecimals(0)
-    spin.setRange(
-        -999_999_999 if allow_negative else 0,
-        999_999_999,
-    )
-    spin.setPrefix("¥ ")
-    spin.setSingleStep(1.0)
-    return spin
+def _money_spin(*, allow_negative=False):
+    return MoneyEdit(allow_negative=allow_negative)
+
+
+class AmountDialog(QDialog):
+    def accept(self):
+        for field in self.findChildren(MoneyEdit):
+            if not field.check(positive=isinstance(self, (ManualEntryDialog, TransferDialog))):
+                return
+        super().accept()
 
 
 SUPPLIER_NAME_ROLE = Qt.ItemDataRole.UserRole + 1
@@ -84,7 +85,6 @@ class BatchDialog(QDialog):
         self.setMinimumWidth(420)
         layout = QFormLayout(self)
         self.price_spin = _money_spin()
-        self.price_spin.setMinimum(0)
         self.price_spin.setValue(0)
         self.quantity_spin = QSpinBox()
         self.quantity_spin.setRange(1, 9999)
@@ -126,6 +126,15 @@ class BatchDialog(QDialog):
         layout.addRow("付款账户：", self.account_combo)
         layout.addRow("备注：", self.remark_edit)
         layout.addRow("序列号：", self.sn_edit)
+        self.sn_hint = QLabel()
+        self.sn_hint.setWordWrap(True)
+        self.sn_hint.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addRow(self.sn_hint)
+        self.sn_edit.setPlaceholderText("可留空；填写时须录全，扫码回车继续")
+        self.sn_edit.returnPressed.connect(self._next_sn)
+        self.sn_edit.textChanged.connect(self._check_sns)
+        self.quantity_spin.valueChanged.connect(self._check_sns)
+        self._check_sns()
         self.settlement_combo.currentIndexChanged.connect(self._sync_account)
         self._sync_account()
         buttons = QDialogButtonBox(
@@ -136,6 +145,22 @@ class BatchDialog(QDialog):
         buttons.accepted.connect(self._accept)
         buttons.rejected.connect(self.reject)
         layout.addRow(buttons)
+        guard_inputs(self, self.sn_edit)
+        self.price_spin.setFocus()
+        self.setTabOrder(self.price_spin, self.quantity_spin)
+        self.setTabOrder(self.quantity_spin, self.date_edit)
+        self.setTabOrder(self.date_edit, self.supplier_combo)
+
+    def _next_sn(self):
+        if self.sn_edit.text().strip():
+            self.sn_edit.end(False)
+            self.sn_edit.insert(",")
+
+    def _check_sns(self):
+        values, errors, summary = inspect_sns(self.sn_edit.text(), self.quantity_spin.value(), optional=True)
+        self.sn_hint.setText("\n".join([summary, *errors[:3]]))
+        self.sn_hint.setToolTip("\n".join(errors))
+        return not errors
 
     def _select_supplier(self, index):
         if index < 0:
@@ -163,6 +188,11 @@ class BatchDialog(QDialog):
         self.account_combo.setEnabled(paid)
 
     def _accept(self):
+        if not self.price_spin.check():
+            return
+        if not self._check_sns():
+            self.sn_edit.setFocus()
+            return
         if self._saving or self._saved:
             diagnostics.emit("validation.completed", "ignored")
             return
@@ -177,6 +207,7 @@ class BatchDialog(QDialog):
             and self.account_combo.currentData() is None
         ):
             diagnostics.rejection()
+            self.account_combo.setFocus()
             QMessageBox.warning(self, "提示", "立即付款必须选择资金账户")
             return
         if (
@@ -184,15 +215,20 @@ class BatchDialog(QDialog):
             and not self.supplier_combo.currentText().strip()
         ):
             diagnostics.rejection()
+            self.supplier_combo.setFocus()
             QMessageBox.warning(self, "提示", "赊购必须选择供应商")
             return
         diagnostics.emit("validation.completed", "passed")
         self._saving = True
         self.buttons.setEnabled(False)
+        save = self.buttons.button(QDialogButtonBox.StandardButton.Ok)
+        normal_text = save.text()
+        save.setText("处理中…")
         try:
             data = self.get_data()
             if self._submit is not None:
-                self._submit(data)
+                if self._submit(data) is False:
+                    return
         except ServiceError as exc:
             error_dialog(self, "入库失败", str(exc), diagnostics.handled(exc))
             return
@@ -201,6 +237,7 @@ class BatchDialog(QDialog):
             return
         finally:
             self._saving = False
+            save.setText(normal_text)
             self.buttons.setEnabled(True)
         diagnostics.outcome.set(None)
         self._saved = True
@@ -226,13 +263,13 @@ class BatchDialog(QDialog):
             "supplier_id": supplier_id,
             "supplier_name": supplier_name,
             "selected_supplier_name": selection[1] if selection else None,
-            "sn_list": self.sn_edit.text().strip(),
+            "sn_list": ",".join(parse_sn_input(self.sn_edit.text(), deduplicate=False)),
             "settlement_mode": self.settlement_combo.currentData(),
             "account_id": self.account_combo.currentData(),
         }
 
 
-class FinanceSetupDialog(QDialog):
+class FinanceSetupDialog(AmountDialog):
     def __init__(self, parent=None, *, db_path=None):
         super().__init__(parent)
         self.setWindowTitle("启用经营记账")
@@ -288,7 +325,7 @@ class FinanceSetupDialog(QDialog):
         }
 
 
-class ManualEntryDialog(QDialog):
+class ManualEntryDialog(AmountDialog):
     def __init__(self, kind: str, parent=None, *, db_path=None):
         super().__init__(parent)
         self.kind = kind
@@ -346,7 +383,7 @@ class ManualEntryDialog(QDialog):
         }
 
 
-class TransferDialog(QDialog):
+class TransferDialog(AmountDialog):
     def __init__(self, parent=None, *, db_path=None):
         super().__init__(parent)
         self.setWindowTitle("账户转账")
@@ -388,7 +425,7 @@ class TransferDialog(QDialog):
         }
 
 
-class AdjustmentDialog(QDialog):
+class AdjustmentDialog(AmountDialog):
     def __init__(self, parent=None, *, db_path=None, reconcile=False):
         super().__init__(parent)
         self.setWindowTitle("账户核对" if reconcile else "资金调整")
@@ -437,6 +474,7 @@ class ReturnDialog(QDialog):
                  preview_callback=None):
         super().__init__(parent)
         self.setWindowTitle(title)
+        self.db_path = db_path
         self.preview_callback = preview_callback
         layout = QFormLayout(self)
         total_allocated = sum(item.get("quantity", 0) for item in allocations or [])
@@ -455,7 +493,6 @@ class ReturnDialog(QDialog):
         self.restock_check.setChecked(True)
         self.restock_check.setVisible(allow_restock)
         self.refund_spin = _money_spin()
-        self.refund_spin.setMinimum(0)
         self.refund_spin.setValue(0)
         self.account_combo = QComboBox()
         self.account_combo.addItem("保留往来余额，不立即退款", None)
@@ -511,8 +548,15 @@ class ReturnDialog(QDialog):
         buttons.accepted.connect(self._accept)
         buttons.rejected.connect(self.reject)
         layout.addRow(buttons)
+        if self.allocation_rows:
+            guard_inputs(self, self.auto_sn_edit, *(row[2] for row in self.allocation_rows))
+            self.auto_sn_edit.returnPressed.connect(self._complete_return_scan)
+            for _, _, edit in self.allocation_rows:
+                edit.returnPressed.connect(lambda e=edit: e.insert(","))
 
     def _accept(self):
+        if not self.refund_spin.check():
+            return
         if self.refund_spin.value() > 0 and self.account_combo.currentData() is None:
             QMessageBox.warning(self, "提示", "实际退款必须选择资金账户")
             return
@@ -520,7 +564,15 @@ class ReturnDialog(QDialog):
             QMessageBox.warning(self, "提示", "必须填写退货原因")
             return
         if self.allocation_rows:
+            scans = parse_sn_input(self.auto_sn_edit.text(), deduplicate=False)
+            if len(scans) != len(set(scans)):
+                self.auto_sn_edit.setFocus()
+                return
             selected = self._return_allocations()
+            assigned = [sn for item in selected for sn in normalize_sn_list(item["sn_list"])]
+            if len(assigned) != len(set(assigned)) or (scans and set(scans) != set(assigned)):
+                self.preview_label.setText("SN 重复或未完全匹配，请核对原出库分配。")
+                return
             if sum(item["quantity"] for item in selected) != self.quantity_spin.value():
                 QMessageBox.warning(self, "提示", "原出库批次分配合计必须等于退货数量")
                 return
@@ -531,14 +583,36 @@ class ReturnDialog(QDialog):
                     return
         if not self._preview():
             return
+        self.funds_args = {}
+        if self.preview_callback and self.refund_spin.value() > 0:
+            from src.services.funds import preview_funds
+            from src.ui.payment_flow import check_spending
+            from src.utils.money import yuan_to_cents
+            try:
+                impact = preview_funds(self.db_path, self.account_combo.currentData(),
+                                       -yuan_to_cents(self.refund_spin.value(), strict=True))
+                self.funds_args = check_spending(self, impact)
+                if self.funds_args is None:
+                    return
+            except ServiceError as exc:
+                QMessageBox.warning(self, "退款预览失败", str(exc))
+                return
         _remember_account(self.account_combo)
         self.accept()
+
+    def _complete_return_scan(self):
+        self._match_return_sns()
+        if self.auto_sn_edit.text().strip():
+            self.auto_sn_edit.end(False)
+            self.auto_sn_edit.insert(",")
 
     def _match_return_sns(self):
         if not self.allocation_rows:
             return
-        raw = self.auto_sn_edit.text().strip().replace(" ", ",").replace("\n", ",")
-        sns = [value.strip() for value in raw.split(",") if value.strip()]
+        sns = parse_sn_input(self.auto_sn_edit.text(), deduplicate=False)
+        if len(sns) != len(set(sns)):
+            self.preview_label.setText("重复录入：" + "、".join(k for k, v in Counter(sns).items() if v > 1))
+            return
         if not sns:
             return
         # A new automatic match replaces every prior automatic choice.  Keeping
@@ -549,19 +623,14 @@ class ReturnDialog(QDialog):
         matched: dict[int, list[str]] = {}
         unknown = []
         for sn in sns:
-            target = next(
-                (
-                    allocation for allocation, _, _ in self.allocation_rows
-                    if sn in normalize_sn_list(allocation.get("sn_list"))
-                    and sn not in normalize_sn_list(allocation.get("returned_sn_list"))
-                    and sn not in normalize_sn_list(allocation.get("resold_sn_list"))
-                ),
-                None,
-            )
-            if target is None:
+            matches = [allocation for allocation, _, _ in self.allocation_rows
+                       if sn in normalize_sn_list(allocation.get("sn_list"))
+                       and sn not in normalize_sn_list(allocation.get("returned_sn_list"))
+                       and sn not in normalize_sn_list(allocation.get("resold_sn_list"))]
+            if len(matches) != 1:
                 unknown.append(sn)
             else:
-                matched.setdefault(target["id"], []).append(sn)
+                matched.setdefault(matches[0]["id"], []).append(sn)
         for allocation, spin, sn_edit in self.allocation_rows:
             values = matched.get(allocation["id"], [])
             if values:
@@ -574,6 +643,8 @@ class ReturnDialog(QDialog):
             )
 
     def _preview(self) -> bool:
+        if not self.refund_spin.check():
+            return False
         if self.preview_callback is None:
             return True
         try:
@@ -617,8 +688,7 @@ class ReturnDialog(QDialog):
         for allocation, spin, sn_edit in self.allocation_rows:
             quantity = spin.value()
             if quantity:
-                raw = sn_edit.text().strip().replace(" ", ",")
-                sns = [value.strip() for value in raw.split(",") if value.strip()]
+                sns = parse_sn_input(sn_edit.text(), deduplicate=False)
                 result.append({
                     "shipment_allocation_id": allocation["id"],
                     "quantity": quantity,

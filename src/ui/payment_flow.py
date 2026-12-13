@@ -58,6 +58,21 @@ def confirm_negative(parent, funds):
     return box.clickedButton() == proceed
 
 
+def check_spending(parent, impact, *, adjustment=False):
+    negative = impact.after_cents < 0 and impact.after_cents < impact.before_cents
+    if adjustment:
+        message = (f"资金账户　{impact.account_name}\n调整前　{money(impact.before_cents)}\n"
+                   f"差额　{money(impact.after_cents-impact.before_cents)}\n调整后　{money(impact.after_cents)}")
+        answer = QMessageBox.question(parent, "核对资金调整", message,
+                                      QMessageBox.StandardButton.Ok | QMessageBox.StandardButton.Cancel,
+                                      QMessageBox.StandardButton.Cancel)
+        if answer != QMessageBox.StandardButton.Ok:
+            return None
+    elif negative and not confirm_negative(parent, impact):
+        return None
+    return dict(expected_funds=impact, confirm_negative=negative and not adjustment)
+
+
 def _summary(preview):
     if not hasattr(preview, "rows"):
         return _impact_text(preview)
@@ -136,6 +151,10 @@ class PaymentDialog(QDialog):
         for signal in (self.amount.textChanged, self.account.currentIndexChanged,
                        self.day.dateChanged, self.remark.textChanged):
             signal.connect(self.invalidate)
+        from src.ui.inputs import guard_inputs
+        guard_inputs(self)
+        self.amount.setFocus()
+        self.amount.selectAll()
         self.amount.returnPressed.connect(self.calculate)
         self.invalidate()
 
@@ -166,7 +185,9 @@ class PaymentDialog(QDialog):
                            if self.customer else self.service.preview_supplier_payment(self.owner_id, **data))
                 direction = ("应收" if self.customer else "应付") if preview.balance_cents >= 0 else (
                     "预收" if self.customer else "预付")
-                self.party.setText(f"{preview.name} #{self.owner_id}　当前净{direction} {money(abs(preview.balance_cents))}")
+                self.party.setText(f"{preview.name} #{self.owner_id}　当前未结 {money(preview.open_cents)}　"
+                                   f"可用{'预收' if self.customer else '预付'} {money(preview.advance_cents)}　"
+                                   f"净往来 {money(preview.balance_cents)}（{direction if preview.balance_cents else '净额为零'}）")
                 _fill(self.table, [(f"#{r.target_id}" + (" · 本单" if r.target_id == self.quote_id else ""),
                                     money(r.before_cents), money(r.amount_cents), money(r.after_cents))
                                    for r in preview.rows])
@@ -197,6 +218,8 @@ class PaymentDialog(QDialog):
         if self.busy or self.saved_id or not self.preview:
             return
         self.busy = True
+        normal = self.submit.text()
+        self.submit.setText("处理中…")
         self.submit.setEnabled(False)
         try:
             impact = self.preview if self.payment else self.preview.funds
@@ -236,6 +259,7 @@ class PaymentDialog(QDialog):
             return
         finally:
             self.busy = False
+            self.submit.setText(normal)
             self.submit.setEnabled(bool(self.preview and not self.saved_id))
         try:
             _remember_account(self.account)
@@ -251,7 +275,7 @@ def receipt_text(detail):
     if detail["reversal_id"]:
         state = f"已冲销 · 流水 #{detail['reversal_id']}"
     if detail["replacement_id"]:
-        state += f" · 更正为 #{detail['replacement_id']}"
+        state += f" · 已更正 · 更正为 #{detail['replacement_id']}"
     if detail["supersedes_id"]:
         state += f" · 更正自 #{detail['supersedes_id']}"
     owner = detail["customer_id"] if customer else detail["supplier_id"]

@@ -96,6 +96,10 @@ class SupplierTab(QWidget):
         sid = int(self.supplier_table.item(row, 0).text())
         supplier_name = self.supplier_table.item(row, 1).text()
 
+        from src.models.finance_queries import list_counterparty_balances
+        from src.ui.utils import party_summary
+        balance = list_counterparty_balances("supplier", party_id=sid, include_settled=True)
+        self.supplier_stats_label.setWordWrap(True)
         rows = get_supplier_purchase_history(sid)
 
         total_amount = 0
@@ -116,7 +120,7 @@ class SupplierTab(QWidget):
 
         self.supplier_stats_label.setText(
             f"上游: {supplier_name} | 总批次数: {len(rows)} | "
-            f"总金额: {format_yuan(total_amount)}"
+            f"总金额: {format_yuan(total_amount)}\n" + party_summary(balance[0] if balance else None, False)
         )
 
     def refresh_supplier_list(self):
@@ -133,6 +137,8 @@ class SupplierTab(QWidget):
                 self.supplier_table.setItem(i, 5, QTableWidgetItem(s.get("note", "")))
             self.supplier_table.resizeColumnsToContents()
 
+        self.on_supplier_cell_clicked(self.supplier_table.currentRow(), 0)
+
     def on_add_supplier(self):
         dlg = CustomerDialog(self)
         dlg.setWindowTitle("新增上游")
@@ -146,6 +152,7 @@ class SupplierTab(QWidget):
             except ServiceError as exc:
                 QMessageBox.warning(self, "新增失败", str(exc))
                 return
+            self.main.statusBar().showMessage("上游资料已保存", 2500)
             self.refresh_supplier_list()
 
     def on_edit_supplier_from_table(self):
@@ -176,6 +183,7 @@ class SupplierTab(QWidget):
             except ServiceError as exc:
                 QMessageBox.warning(self, "编辑失败", str(exc))
                 return
+            self.main.statusBar().showMessage("上游资料已保存", 2500)
             self.refresh_supplier_list()
 
     def on_delete_supplier(self):

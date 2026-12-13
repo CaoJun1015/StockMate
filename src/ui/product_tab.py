@@ -4,7 +4,7 @@ from PyQt6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QPushButton,
     QMessageBox, QAbstractItemView,
 )
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QTimer
 
 from src.ui.diagnostic_dialog import refreshed
 from src.models.queries import list_products
@@ -28,6 +28,10 @@ class ProductTab(QWidget):
         self.refresh_product_list_btn = None
         self.product_service = ProductService()
         self._build_ui()
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(100)
+        self._search_timer.timeout.connect(lambda: self.refresh_product_list(search_only=True))
     
     def _build_ui(self):
         """构建产品管理 Tab 的 UI"""
@@ -67,8 +71,11 @@ class ProductTab(QWidget):
         layout.addWidget(self.product_table)
 
     @refreshed
-    def refresh_product_list(self, keyword=None):
-        products = list_products(keyword or "")
+    def refresh_product_list(self, keyword=None, *, search_only=False):
+        self._search_timer.stop()
+        if keyword is None:
+            keyword = self.main.search_edit.text().strip()
+        products = list_products(keyword)
 
         with refreshing_table(self.product_table, key_column=0):
             self.product_table.setRowCount(len(products))
@@ -87,9 +94,14 @@ class ProductTab(QWidget):
             self.product_table.resizeColumnsToContents()
             self.product_table.setColumnWidth(1, 180)
         self.main.status_label.setText(f"共 {len(products)} 条机型")
+        if self.product_table.currentRow() >= 0:
+            if not search_only or getattr(self.main.quote_panel, "refresh_pending", False):
+                self.on_product_selected()
+        elif self.main.quote_panel.current_product_id is not None:
+            self.main.quote_panel.clear_product()
 
     def on_search(self, text):
-        self.refresh_product_list(text.strip())
+        self._search_timer.start()
 
     def on_product_selected(self):
         row = self.product_table.currentRow()
@@ -118,6 +130,7 @@ class ProductTab(QWidget):
             except ServiceError as exc:
                 QMessageBox.warning(self, "新增失败", str(exc))
                 return
+            self.main.statusBar().showMessage("机型资料已保存", 2500)
             self.refresh_product_list(self.main.search_edit.text().strip())
 
     def on_edit_product(self):
@@ -147,6 +160,7 @@ class ProductTab(QWidget):
             except ServiceError as exc:
                 QMessageBox.warning(self, "编辑失败", str(exc))
                 return
+            self.main.statusBar().showMessage("机型资料已保存", 2500)
             self.refresh_product_list(self.main.search_edit.text().strip())
 
     def on_delete_product(self):

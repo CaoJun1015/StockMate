@@ -127,6 +127,7 @@ def list_batches(product_id: int, db_path=None) -> list[dict]:
                                  WHERE im.batch_id=b.id),0) AS remaining,
                        b.date,b.remark,
                        CASE WHEN s.deleted_at IS NULL THEN b.supplier_id END AS supplier_id,
+                       CASE WHEN s.deleted_at IS NULL THEN s.name END AS supplier_name,
                        b.sn_list
                 FROM batches b
                 LEFT JOIN suppliers s ON b.supplier_id=s.id
@@ -1369,6 +1370,24 @@ def collect_reconciliation_snapshots(db_path=None, *, conn=None) -> tuple[dict, 
     try:
         conn.execute("BEGIN")
         return collect_reconciliation_snapshots(conn=conn)
+    finally:
+        conn.close()
+
+
+def shipment_sn_index(db_path=None):
+    """One snapshot per shipment form, exact membership only. Rechecked on submit."""
+    from src.models.inventory_repository import normalize_sn_list, shipped_sn_keys
+    conn = connect(db_path, read_only=True)
+    try:
+        conn.execute("BEGIN")
+        index = {}
+        for row in conn.execute("""
+            SELECT b.id,b.sn_list FROM batches b JOIN products p ON p.id=b.product_id
+            WHERE b.deleted_at IS NULL AND p.deleted_at IS NULL AND b.sn_list!=''
+        """):
+            for sn in normalize_sn_list(row["sn_list"]):
+                index.setdefault(sn, set()).add(row["id"])
+        return index, shipped_sn_keys(conn)
     finally:
         conn.close()
 

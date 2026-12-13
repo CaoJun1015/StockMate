@@ -1,6 +1,8 @@
 """Retry a submitted form with its original arguments, or just refresh a saved form."""
 
-from PyQt6.QtWidgets import QMessageBox
+import sqlite3
+from functools import wraps
+from PyQt6.QtWidgets import QMessageBox, QPushButton
 
 from src import diagnostics
 from src.services.exceptions import ServiceError
@@ -19,6 +21,16 @@ def submit_document(parent, write, *args, check_history=False, **kwargs):
             raise
         except Exception as exc:
             diagnostics.handled(exc)
+            code = getattr(exc, "sqlite_errorcode", 0) & 255
+            if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_FULL):
+                reason = "磁盘空间不足" if code == sqlite3.SQLITE_FULL else "数据库正在使用"
+                choice = QMessageBox.warning(parent, "保存未完成", reason + "，请处理后用原单重试。",
+                                             QMessageBox.StandardButton.Retry | QMessageBox.StandardButton.Close,
+                                             QMessageBox.StandardButton.Close)
+                if choice == QMessageBox.StandardButton.Retry:
+                    diagnostics.outcome.set(previous_outcome)
+                    continue
+                raise ServiceError(reason + "，请核对业务记录。") from exc
             if check_history:
                 box = QMessageBox(parent)
                 box.setWindowTitle("保存结果待确认")
@@ -55,3 +67,29 @@ def refresh_saved_document(parent, refresh):
                 diagnostics.outcome.set("partial_success")
                 return
             diagnostics.outcome.set(previous_outcome)
+
+
+def guarded_action(action):
+    """Prevent reentry during modal dialogs and signal-driven refreshes."""
+    @wraps(action)
+    def run(self, *unused):
+        key = "_running_" + action.__name__
+        if getattr(self, key, False):
+            return
+        setattr(self, key, True)
+        button = self.sender()
+        busy = isinstance(button, QPushButton)
+        if busy:
+            old = button.text()
+            button.setEnabled(False)
+            button.setText("处理中…")
+        try:
+            return action(self)
+        finally:
+            setattr(self, key, False)
+            if busy:
+                button.setText(old)
+                button.setEnabled(True)
+                if hasattr(self, "_update_action_states"):
+                    self._update_action_states()
+    return run

@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 from datetime import date
 
-from src.models.connection import transaction
+from contextlib import closing
+from src.models.connection import connect, transaction
+from src.services.funds import impact_for, verify_funds
 from src.models.inventory_repository import (
     apply_inventory_delta,
     insert_inventory_movement,
@@ -61,7 +63,7 @@ class InventoryService:
     def _apply_supplier_advances(
         conn,
         supplier_id: int,
-        batch_id: int,
+        batch_id: int | None,
         amount_cents: int,
     ) -> int:
         remaining = amount_cents
@@ -90,9 +92,8 @@ class InventoryService:
             )
             applied = min(remaining, max(available, 0))
             if applied:
-                add_supplier_payment_allocation(
-                    conn, payment["id"], batch_id, applied
-                )
+                if batch_id is not None:
+                    add_supplier_payment_allocation(conn, payment["id"], batch_id, applied)
                 remaining -= applied
             if remaining == 0:
                 break
@@ -139,6 +140,17 @@ class InventoryService:
         sync_quote_payment_state(conn, quote_id)
         return amount_cents - remaining
 
+    def preview_receipt_funds(self, *, account_id, purchase_price_cents, quantity,
+                              supplier_id=None, supplier_name=None, selected_supplier_name=None):
+        with closing(connect(self.db_path, read_only=True)) as conn:
+            conn.execute("BEGIN")
+            if supplier_name is not None:
+                supplier_id = SupplierService.resolve_for_receipt(
+                    conn, supplier_name, supplier_id, selected_supplier_name, preview=True)
+            total = purchase_price_cents * quantity
+            applied = self._apply_supplier_advances(conn, supplier_id, None, total) if supplier_id else 0
+            return impact_for(conn, account_id, applied - total)
+
     def receive_batch(
         self,
         *,
@@ -154,6 +166,7 @@ class InventoryService:
         settlement_mode: str = "credit",
         account_id: int | None = None,
         request_key: str | None = None,
+        expected_funds=None, confirm_negative=False,
     ) -> int:
         if (
             isinstance(purchase_price_cents, bool)
@@ -195,6 +208,11 @@ class InventoryService:
             if supplier_id is not None and not get_active_entity(conn, "suppliers", supplier_id):
                 raise NotFoundError("供应商不存在或已删除")
 
+            from src.utils.shipment_flow import parse_sn_input
+            tokens = parse_sn_input(sn_list, deduplicate=False)
+            if tokens and (len(tokens) != quantity or len(set(tokens)) != len(tokens)):
+                raise ValidationError("入库 SN 不可重复，填写后数量须与入库数量一致")
+            sn_list = serialize_sn_list(tokens)
             batch_id = insert_batch(
                 conn,
                 product_id=product_id,
@@ -206,6 +224,8 @@ class InventoryService:
                 sn_list=sn_list,
             )
             total_cents = purchase_price_cents * quantity
+            if supplier_id is None and settlement_mode == "paid":
+                cash_before = impact_for(conn, account_id, -total_cents)
             if supplier_id is not None:
                 adjust_supplier_balance(conn, supplier_id, total_cents)
                 purchase_lines = [
@@ -265,6 +285,12 @@ class InventoryService:
                 advance_applied = self._apply_supplier_advances(
                     conn, supplier_id, batch_id, total_cents
                 )
+            funds = {}
+            if settlement_mode == "paid":
+                # Supplierless receipts post the cash line in the purchase entry itself.
+                current = cash_before if supplier_id is None else impact_for(
+                    conn, account_id, advance_applied - total_cents)
+                funds = verify_funds(current, expected_funds, confirm_negative)
             payment_id = None
             if settlement_mode == "paid" and supplier_id is not None:
                 outstanding = max(total_cents - advance_applied, 0)
@@ -321,6 +347,7 @@ class InventoryService:
                     "account_id": account_id,
                     "payment_id": payment_id,
                     "advance_applied_cents": advance_applied,
+                    **funds,
                 },
             )
             log_operation(

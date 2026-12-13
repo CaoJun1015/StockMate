@@ -41,6 +41,8 @@ def refreshing_table(table, key_column=None):
             selected_key = item.data(Qt.ItemDataRole.UserRole)
             if selected_key is None:
                 selected_key = item.text()
+    vertical = table.verticalScrollBar().value()
+    horizontal = table.horizontalScrollBar().value()
     blocked = table.blockSignals(True)
     table.setSortingEnabled(False)
     try:
@@ -49,7 +51,7 @@ def refreshing_table(table, key_column=None):
         table.setSortingEnabled(sorting)
         if sorting and sort_shown:
             table.sortItems(sort_column, sort_order)
-        table.blockSignals(blocked)
+        table.setCurrentCell(-1, -1)
         if selected_key is not None:
             for row in range(table.rowCount()):
                 item = table.item(row, key_column)
@@ -59,6 +61,13 @@ def refreshing_table(table, key_column=None):
                 if value == selected_key:
                     table.selectRow(row)
                     break
+            else:
+                window = table.window()
+                if hasattr(window, "statusBar"):
+                    window.statusBar().showMessage("原记录已不在当前列表，请核对筛选条件。", 3000)
+        table.verticalScrollBar().setValue(vertical)
+        table.horizontalScrollBar().setValue(horizontal)
+        table.blockSignals(blocked)
 
 
 def _validate_date(date_str):
@@ -114,3 +123,15 @@ def _global_excepthook(exc_type, exc_value, exc_tb):
         None, "程序异常",
         f"程序发生未处理的异常：\n\n{exc_value}\n\n详细信息已写入 {log_hint}", identity
     )
+
+
+def party_summary(row, customer=True):
+    from src.utils.money import format_yuan
+    if not row or not row["enabled"]:
+        return "经营记账未启用，暂无完整往来"
+    if row["status"] == "待核对":
+        return "往来待核对，暂停展示"
+    kind = "预收" if customer else "预付"
+    return (f"当前未结 {format_yuan(row['open_cents'], decimals=2)}　"
+            f"可用{kind} {format_yuan(row['advance_cents'], decimals=2)}　"
+            f"净往来 {format_yuan(row['balance_cents'], decimals=2)}（{row['status']}）")

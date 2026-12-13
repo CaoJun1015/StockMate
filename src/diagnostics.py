@@ -41,6 +41,7 @@ ERROR_TEXT = {
     "DB_MIGRATION_FAILED": "数据库迁移失败", "DB_VERSION_NEWER": "需要支持更高数据库版本的程序",
     "DB_PATH_CHANGED": "本次观察到的数据库位置发生变化", "REFRESH_FAILED": "页面刷新失败",
     "BACKGROUND_TASK_FAILED": "后台任务失败", "UNEXPECTED_EXCEPTION": "未预期异常",
+    "REFRESH_DEFERRED": "页面未显示，切换时刷新",
     "UNCHANGED_FILTER": "筛选条件未变化", "LOG_WRITE_FAILED": "诊断记录受限", "EXPORT_FAILED": "诊断包导出失败",
     "INSTANCE_BUSY": "已有实例运行", "LOCK_FAILED": "无法取得实例锁",
 }

@@ -9,6 +9,7 @@ import json
 import traceback
 from datetime import datetime, timedelta
 from pathlib import Path
+from src.ui.document_submission import guarded_action
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QSplitter, QTabWidget, QTableWidget, QTableWidgetItem,
@@ -214,7 +215,6 @@ class MainWindow(QMainWindow):
 
         # === Tab 5: 账款管理 ===
         self.finance_tab = FinanceTab(self)
-        self.finance_tab.refresh_related = self.refresh_records
         self.tabs.addTab(self.finance_tab, "💰 财务记账")
         # One-release UI compatibility for external scripts/tests.
         for name in (
@@ -349,6 +349,7 @@ class MainWindow(QMainWindow):
         else:
             QMessageBox.warning(self, "自动对账", report.format_text())
 
+    @guarded_action
     def on_export_reconciliation_report(self):
         try:
             report = ReconciliationService().run()
@@ -376,6 +377,7 @@ class MainWindow(QMainWindow):
     def _historical_repair_plan(self):
         return HistoricalRepairService(self.db_path).audit()
 
+    @guarded_action
     def on_export_historical_anomalies(self):
         try:
             plan = self._historical_repair_plan()
@@ -483,7 +485,7 @@ class MainWindow(QMainWindow):
     # 报价记录（委托到 RecordTab）
     # -------------------------------------------------------
     def _refresh_selected_tab(self, index):
-        targets = (self.quote_panel.refresh, self.customer_tab.refresh_customer_list,
+        targets = (self.product_tab.refresh_product_list, self.customer_tab.refresh_customer_list,
                    self.supplier_tab.refresh_supplier_list, self.record_tab.refresh_records, self.finance_tab.refresh)
         if 0 <= index < len(targets):
             token = diagnostics.refresh_reason.set("tab")
@@ -493,16 +495,15 @@ class MainWindow(QMainWindow):
                 diagnostics.refresh_reason.reset(token)
 
     def refresh_after_write(self):
-        failures = []
-        for refresh in (self.record_tab.refresh_records, self.quote_panel.refresh,
-                        self.product_tab.refresh_product_list, self.finance_tab.refresh):
-            diagnostics.emit("refresh.requested", "started", page=type(refresh.__self__).__name__)
-            try:
-                refresh()
-            except Exception as exc:
-                failures.append(exc)
-        if failures:
-            raise failures[0]
+        # Invalidate hidden views without executing their SQL. Tab selection reloads them.
+        current = self.tabs.currentIndex()
+        for index, refresh in ((0, self.quote_panel.refresh), (3, self.record_tab.refresh_records),
+                               (4, self.finance_tab.refresh)):
+            if index != current:
+                refresh(defer_refresh=True)
+        self._refresh_selected_tab(current)
+        if current == 0 and self.quote_panel.current_product_id is None:
+            self.quote_panel.refresh()
 
     def refresh_records(self):
         self.record_tab.refresh_records()
@@ -661,9 +662,11 @@ class MainWindow(QMainWindow):
     # -------------------------------------------------------
     # 群发图片（委托到 RecordTab）
     # -------------------------------------------------------
+    @guarded_action
     def on_export_excel(self):
         self.record_tab.on_export_excel()
 
+    @guarded_action
     def on_export_json(self):
         """导出全量数据为 JSON 格式"""
         from src.utils.json_export import export_all_to_json
@@ -680,6 +683,7 @@ class MainWindow(QMainWindow):
             return
         super().closeEvent(event)
 
+    @guarded_action
     def on_import_json(self):
         file_path, _ = QFileDialog.getOpenFileName(
             self, "选择 JSON 备份（完整替换恢复）", "", "JSON 文件 (*.json)"

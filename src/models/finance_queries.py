@@ -144,6 +144,7 @@ def get_finance_dashboard(
     date_to = date_to or today.isoformat()
     conn = connect(db_path, read_only=True)
     try:
+        conn.execute("BEGIN")
         funds = conn.execute(
             """
             SELECT COALESCE(SUM(l.debit_cents-l.credit_cents),0)
@@ -152,23 +153,8 @@ def get_finance_dashboard(
             WHERE a.is_system=0 AND a.deleted_at IS NULL
             """
         ).fetchone()[0]
-        controls = {
-            row["code"]: row["balance"]
-            for row in conn.execute(
-                """
-                SELECT a.code,
-                       COALESCE(SUM(
-                           CASE WHEN a.account_type IN ('asset','expense')
-                                THEN l.debit_cents-l.credit_cents
-                                ELSE l.credit_cents-l.debit_cents END
-                       ),0) AS balance
-                FROM ledger_accounts a
-                LEFT JOIN ledger_lines l ON l.account_id=a.id
-                WHERE a.code IN ('AR','AP')
-                GROUP BY a.code
-                """
-            )
-        }
+        customers = counterparty_rows(conn, "customer")
+        suppliers = counterparty_rows(conn, "supplier")
         period = {
             row["code"]: row["amount"]
             for row in conn.execute(
@@ -212,10 +198,10 @@ def get_finance_dashboard(
             "date_from": date_from,
             "date_to": date_to,
             "funds_cents": funds,
-            "receivable_cents": max(controls.get("AR", 0), 0),
-            "customer_advance_cents": max(-controls.get("AR", 0), 0),
-            "payable_cents": max(controls.get("AP", 0), 0),
-            "supplier_advance_cents": max(-controls.get("AP", 0), 0),
+            "receivable_cents": sum(r["open_cents"] for r in customers),
+            "customer_advance_cents": sum(r["advance_cents"] for r in customers),
+            "payable_cents": sum(r["open_cents"] for r in suppliers),
+            "supplier_advance_cents": sum(r["advance_cents"] for r in suppliers),
             "sales_cents": sales,
             "cogs_cents": cogs,
             "gross_profit_cents": gross,
@@ -410,101 +396,90 @@ def get_operating_entry_detail(entry_id: int, db_path=None) -> dict | None:
         conn.close()
 
 
-def list_counterparty_balances(kind: str, db_path=None) -> list[dict]:
+def counterparty_rows(conn, kind, *, include_settled=False, party_id=None):
+    """Current balances in one read snapshot. Never net unrelated parties."""
     if kind not in ("customer", "supplier"):
         raise ValueError("kind must be customer or supplier")
-    table = "customers" if kind == "customer" else "suppliers"
-    if kind == "customer":
-        balance_expr = """
-            COALESCE((
-                SELECT SUM(
-                    q.quote_price_cents * q.quote_quantity
-                    - q.received_amount_cents
-                    - COALESCE((
-                        SELECT SUM(sr.revenue_cents)
-                        FROM sales_returns sr WHERE sr.quote_id=q.id
-                      ), 0)
-                )
-                FROM quotes q
-                WHERE q.customer_id=p.id AND q.status='已出库'
-                  AND q.deleted_at IS NULL
-            ), 0)
+    customer = kind == "customer"
+    if customer:
+        table, owner, code, direction = "customers", "customer_id", "AR", "receivable"
+        allocations = "payment_allocations"
+        items = """
+            SELECT q.customer_id party, COALESCE(ss.shipped_date,q.quote_date) day,
+                   q.quote_price_cents*q.quote_quantity-q.received_amount_cents
+                   -COALESCE((SELECT SUM(revenue_cents) FROM sales_returns
+                              WHERE quote_id=q.id),0) due
+            FROM quotes q LEFT JOIN shipment_snapshots ss ON ss.quote_id=q.id
+            WHERE q.deleted_at IS NULL AND q.status='已出库'
         """
-        open_items = """
-            (SELECT COUNT(*) FROM quotes q
-             WHERE q.customer_id=p.id AND q.status='已出库'
-               AND q.deleted_at IS NULL
-               AND q.quote_price_cents*q.quote_quantity
-                   - COALESCE((
-                       SELECT SUM(sr.revenue_cents)
-                       FROM sales_returns sr WHERE sr.quote_id=q.id
-                     ),0)
-                   - q.received_amount_cents > 0)
-        """
-        oldest_date = """
-            (SELECT MIN(COALESCE(ss.shipped_date,q.quote_date))
-             FROM quotes q
-             LEFT JOIN shipment_snapshots ss ON ss.quote_id=q.id
-             WHERE q.customer_id=p.id AND q.status='已出库'
-               AND q.deleted_at IS NULL
-               AND q.quote_price_cents*q.quote_quantity
-                   - COALESCE((
-                       SELECT SUM(sr.revenue_cents)
-                       FROM sales_returns sr WHERE sr.quote_id=q.id
-                     ),0)
-                   - q.received_amount_cents > 0)
-        """
-        where_clause = f"{balance_expr} != 0"
-        order_clause = f"ABS({balance_expr}) DESC, p.id"
     else:
-        balance_expr = "p.balance_cents"
-        open_items = """
-            (SELECT COUNT(*) FROM batches b
-             WHERE b.supplier_id=p.id AND b.deleted_at IS NULL
-               AND b.purchase_price_cents*b.quantity
-                   - COALESCE((
-                       SELECT SUM(pr.amount_cents)
-                       FROM purchase_returns pr WHERE pr.batch_id=b.id
-                     ),0)
-                   - COALESCE((
-                       SELECT SUM(spa.amount_cents)
-                       FROM supplier_payment_allocations spa
-                       WHERE spa.batch_id=b.id
-                     ),0) > 0)
+        table, owner, code, direction = "suppliers", "supplier_id", "AP", "payable"
+        allocations = "supplier_payment_allocations"
+        items = """
+            SELECT b.supplier_id party,b.date day,b.purchase_price_cents*b.quantity
+                   -COALESCE((SELECT SUM(amount_cents) FROM purchase_returns
+                              WHERE batch_id=b.id),0)
+                   -COALESCE((SELECT SUM(amount_cents) FROM supplier_payment_allocations
+                              WHERE batch_id=b.id),0) due
+            FROM batches b WHERE b.deleted_at IS NULL
         """
-        oldest_date = """
-            (SELECT MIN(b.date) FROM batches b
-             WHERE b.supplier_id=p.id AND b.deleted_at IS NULL
-               AND b.purchase_price_cents*b.quantity
-                   - COALESCE((
-                       SELECT SUM(pr.amount_cents)
-                       FROM purchase_returns pr WHERE pr.batch_id=b.id
-                     ),0)
-                   - COALESCE((
-                       SELECT SUM(spa.amount_cents)
-                       FROM supplier_payment_allocations spa
-                       WHERE spa.batch_id=b.id
-                     ),0) > 0)
-        """
-        where_clause = "p.balance_cents != 0"
-        order_clause = "ABS(p.balance_cents) DESC, p.id"
+    rows = conn.execute(f"""
+        WITH items AS ({items}),
+        outstanding AS (
+            SELECT party, SUM(due) amount,COUNT(*) n,MIN(day) oldest
+            FROM items WHERE due>0 GROUP BY party
+        ), applied AS (
+            SELECT payment_id,SUM(amount_cents) amount FROM {allocations} GROUP BY payment_id
+        ), refunded AS (
+            SELECT payment_id,SUM(amount_cents) amount FROM payment_refund_allocations GROUP BY payment_id
+        ), advances AS (
+            SELECT p.{owner} party,
+                   SUM(p.amount_cents-COALESCE(a.amount,0)-COALESCE(f.amount,0)) amount
+            FROM payments p LEFT JOIN applied a ON a.payment_id=p.id
+            LEFT JOIN refunded f ON f.payment_id=p.id
+            WHERE p.type=? AND p.entry_kind='payment'
+              AND NOT EXISTS (SELECT 1 FROM payments r WHERE r.reversal_of_id=p.id)
+            GROUP BY p.{owner}
+        ), ledger AS (
+            SELECT l.{owner} party,SUM(l.debit_cents-l.credit_cents)*? amount
+            FROM ledger_lines l JOIN ledger_accounts a ON a.id=l.account_id
+            WHERE a.code=? GROUP BY l.{owner}
+        )
+        SELECT p.id,p.name,p.wechat,p.phone,COALESCE(o.amount,0) open_cents,
+               COALESCE(o.n,0) open_item_count,o.oldest oldest_open_date,
+               COALESCE(v.amount,0) advance_cents,COALESCE(l.amount,0) balance_cents,
+               EXISTS(SELECT 1 FROM finance_settings WHERE enabled_at IS NOT NULL) enabled
+        FROM {table} p LEFT JOIN outstanding o ON o.party=p.id
+        LEFT JOIN advances v ON v.party=p.id LEFT JOIN ledger l ON l.party=p.id
+        WHERE p.deleted_at IS NULL AND (? IS NULL OR p.id=?)
+        ORDER BY ABS(COALESCE(l.amount,0)) DESC,p.id
+    """, (direction, 1 if customer else -1, code, party_id, party_id))
+    result = []
+    for raw in rows:
+        row = dict(raw)
+        due, advance, net = row["open_cents"], row["advance_cents"], row["balance_cents"]
+        if not include_settled and not (due or advance or net):
+            continue
+        if not row["enabled"]:
+            row["status"] = "未启用"
+        elif due - advance != net or advance < 0:
+            row["status"] = "待核对"
+        elif due and advance:
+            row["status"] = "应收及预收" if customer else "应付及预付"
+        elif net > 0:
+            row["status"] = "应收" if customer else "应付"
+        elif net < 0:
+            row["status"] = "预收" if customer else "预付"
+        else:
+            row["status"] = "已结清"
+        result.append(row)
+    return result
+
+
+def list_counterparty_balances(kind: str, db_path=None, *, include_settled=False, party_id=None):
     conn = connect(db_path, read_only=True)
     try:
-        return [
-            dict(row)
-            for row in conn.execute(
-                f"""
-                SELECT p.id,p.name,p.wechat,p.phone,
-                       {balance_expr} AS balance_cents,
-                       {open_items} AS open_item_count,
-                       {oldest_date} AS oldest_open_date
-                FROM {table} p
-                WHERE p.deleted_at IS NULL
-                  AND {where_clause}
-                ORDER BY {order_clause}
-                """,
-            ).fetchall()
-        ]
+        return counterparty_rows(conn, kind, include_settled=include_settled, party_id=party_id)
     finally:
         conn.close()
 
