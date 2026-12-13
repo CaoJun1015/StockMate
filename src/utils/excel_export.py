@@ -252,7 +252,7 @@ def export_finance_to_excel(
     entries = list_operating_entries(
         date_from=date_from,
         date_to=date_to,
-        limit=100_000,
+        limit=None,
         db_path=db_path,
     )
     sheet(

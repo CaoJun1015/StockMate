@@ -41,6 +41,7 @@ def refreshing_table(table, key_column=None):
             selected_key = item.data(Qt.ItemDataRole.UserRole)
             if selected_key is None:
                 selected_key = item.text()
+    column = table.currentColumn()
     vertical = table.verticalScrollBar().value()
     horizontal = table.horizontalScrollBar().value()
     blocked = table.blockSignals(True)
@@ -48,6 +49,8 @@ def refreshing_table(table, key_column=None):
     try:
         yield
     finally:
+        if hasattr(table, "browse"):
+            table.browse.prepare()
         table.setSortingEnabled(sorting)
         if sorting and sort_shown:
             table.sortItems(sort_column, sort_order)
@@ -58,8 +61,8 @@ def refreshing_table(table, key_column=None):
                 value = item.data(Qt.ItemDataRole.UserRole) if item else None
                 if value is None and item:
                     value = item.text()
-                if value == selected_key:
-                    table.selectRow(row)
+                if value == selected_key and not table.isRowHidden(row):
+                    table.setCurrentCell(row, max(column, 0))
                     break
             else:
                 window = table.window()

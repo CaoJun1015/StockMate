@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 
 from src.models.connection import connect
-from src.utils.quote_profit import summarize_quotes
+from src.utils.quote_profit import summarize_quotes, quote_profit
+from src.utils.matching import register_match
 from src.models.finance_queries import (
     collect_finance_reconciliation_snapshot,
     get_customer_actual_performance,
@@ -86,12 +87,9 @@ def list_products(keyword: str = "", db_path=None) -> list[dict]:
         params: list[object] = []
         where = "p.deleted_at IS NULL"
         if keyword:
-            value = f"%{keyword}%"
-            where += (
-                " AND (p.series LIKE ? OR p.cpu LIKE ? OR p.ram LIKE ? "
-                "OR p.storage LIKE ? OR p.gpu LIKE ? OR p.screen LIKE ? OR p.note LIKE ?)"
-            )
-            params.extend([value] * 7)
+            register_match(conn)
+            where += " AND matches_text(?,p.series,p.cpu,p.ram,p.storage,p.gpu,p.screen,p.note,p.id)"
+            params.append(keyword)
         return [
             dict(row)
             for row in conn.execute(
@@ -147,9 +145,9 @@ def list_customers(keyword: str = "", db_path=None) -> list[dict]:
         params: list[object] = []
         where = "deleted_at IS NULL"
         if keyword:
-            value = f"%{keyword}%"
-            where += " AND (name LIKE ? OR wechat LIKE ? OR qq LIKE ? OR phone LIKE ? OR note LIKE ?)"
-            params.extend([value] * 5)
+            register_match(conn)
+            where += " AND matches_text(?,name,wechat,qq,phone,note,id)"
+            params.append(keyword)
         return [
             dict(row)
             for row in conn.execute(
@@ -198,9 +196,9 @@ def list_suppliers(keyword: str = "", db_path=None) -> list[dict]:
         params: list[object] = []
         where = "deleted_at IS NULL"
         if keyword:
-            value = f"%{keyword}%"
-            where += " AND (name LIKE ? OR wechat LIKE ? OR qq LIKE ? OR phone LIKE ? OR note LIKE ?)"
-            params.extend([value] * 5)
+            register_match(conn)
+            where += " AND matches_text(?,name,wechat,qq,phone,note,id)"
+            params.append(keyword)
         return [
             dict(row)
             for row in conn.execute(
@@ -233,7 +231,7 @@ def get_supplier_purchase_history(supplier_id: int, db_path=None) -> list[dict]:
             dict(row)
             for row in conn.execute(
                 """
-                SELECT b.date,p.series,p.cpu,b.quantity,
+                SELECT b.id,b.date,p.series,p.cpu,b.quantity,
                        b.purchase_price_cents,b.remark
                 FROM batches b
                 JOIN products p ON b.product_id=p.id
@@ -364,13 +362,8 @@ def _quote_query(keyword, date_from, date_to, customer_id, status, limit=None, o
     ]
     params: list[object] = []
     if keyword:
-        value = f"%{keyword}%"
-        conditions.append(
-            "(p.series LIKE ? OR p.cpu LIKE ? OR p.ram LIKE ? OR p.storage LIKE ? "
-            "OR p.gpu LIKE ? OR c.name LIKE ? OR b.remark LIKE ? OR q.remark LIKE ? "
-            "OR b.sn_list LIKE ? OR s.name LIKE ?)"
-        )
-        params.extend([value] * 10)
+        conditions.append("matches_text(?,p.series,p.cpu,p.ram,p.storage,p.gpu,c.name,b.remark,q.remark,b.sn_list,q.sn_list,s.name,q.id)")
+        params.append(keyword)
     if date_from:
         conditions.append("q.quote_date>=?")
         params.append(date_from)
@@ -444,21 +437,56 @@ def _quote_query(keyword, date_from, date_to, customer_id, status, limit=None, o
     return sql, params
 
 
-def search_quotes(keyword="", date_from="", date_to="", customer_id=None, db_path=None, *, status=None):
+def search_quotes(keyword="", date_from="", date_to="", customer_id=None, db_path=None, *, status=None, sort=None):
     sql, params = _quote_query(keyword, date_from, date_to, customer_id, status)
     conn = connect(db_path, read_only=True)
     try:
-        return [dict(row) for row in conn.execute(sql + " ORDER BY q.quote_date DESC,q.id DESC", params)]
+        register_match(conn)
+        return sorted_quotes(conn, sql, params, sort)
     finally:
         conn.close()
 
 
-def quote_page(keyword, date_from, date_to, status, *, limit, offset, include_summary, db_path=None):
+def sorted_quotes(conn, sql, params, sort):
+    rows = [dict(r) for r in conn.execute(sql + " ORDER BY q.quote_date DESC,q.id DESC", params)]
+    if sort:
+        column, desc = sort
+        fields = ("id", "quote_date", "customer_name", "series", "cpu", "ram", "storage", "gpu",
+                  "supplier_name", "purchase_price_cents", "quote_quantity", "quote_price_cents",
+                  "status", "received_amount_cents", "sn_list", "remark", "paid", "profit")
+        def value(row):
+            if column == 17:
+                return quote_profit(row)[1]
+            if column == 14:
+                return row["sn_list"] or row["batch_sn_list"]
+            if column == 15:
+                return " | ".join(filter(None, (row["batch_remark"], row["remark"])))
+            return row[fields[column]]
+        def key(row):
+            val = value(row)
+            return val is not None, val
+        rows.sort(key=key, reverse=desc)
+    return rows
+
+
+def quote_page(keyword, date_from, date_to, status, *, limit, offset, include_summary, db_path=None, sort=None, anchor=None):
     """Read page details and, on refresh, the filtered totals from one snapshot."""
     filters = (keyword, date_from, date_to, None, status)
     conn = connect(db_path, read_only=True)
     try:
         conn.execute("BEGIN")
+        register_match(conn)
+        if sort or anchor is not None:
+            sql, params = _quote_query(*filters)
+            rows = sorted_quotes(conn, sql, params, sort)
+            totals = summarize_quotes(rows) if include_summary else None
+            if anchor is not None:
+                found = next((i for i,r in enumerate(rows) if r["id"] == anchor), None)
+                if found is not None:
+                    offset = found // limit * limit
+                if totals is not None:
+                    totals["offset"] = offset
+            return rows[offset:offset+limit], totals
         totals = None
         if include_summary:
             source, params = _quote_query(*filters)
@@ -1418,110 +1446,6 @@ def find_sn_batch_matches(sn: str, db_path=None) -> list[dict]:
         conn.close()
 
 
-def get_sn_lifecycle(sn: str, db_path=None) -> dict:
-    """Read the evidence-backed lifecycle of one exact SN without mutations."""
-    from src.models.inventory_repository import normalize_sn_list, duplicate_active_shipped_sns
-
-    serial = (sn or "").strip()
-    if not serial:
-        return {"sn": "", "events": [], "status": "未输入", "evidence": []}
-    conn = connect(db_path, read_only=True)
-    try:
-        evidence: list[str] = []
-        source_rows = conn.execute(
-            """
-            SELECT b.id,b.product_id,b.remaining,b.quantity,b.sn_list,p.series,p.cpu
-            FROM batches b JOIN products p ON p.id=b.product_id
-            WHERE b.deleted_at IS NULL AND p.deleted_at IS NULL AND b.sn_list LIKE ?
-            ORDER BY b.id
-            """, (f"%{serial}%",)
-        ).fetchall()
-        sources = [dict(row) for row in source_rows if serial in normalize_sn_list(row["sn_list"])]
-        if len(sources) > 1:
-            evidence.append("SN在多个在库批次中出现：" + "、".join(f"批次#{row['id']}" for row in sources))
-        if serial in duplicate_active_shipped_sns(conn):
-            evidence.append("SN同时出现在多个未释放的出库分配中")
-
-        events: list[dict] = []
-        movement_rows = conn.execute(
-            """
-            SELECT im.id,im.movement_date,im.created_at,im.movement_type,im.batch_id,
-                   b.product_id,p.series,p.cpu,sa.id AS shipment_allocation_id,
-                   ss.quote_id,c.name AS customer_name,
-                   COALESCE((SELECT MAX(ol.id) FROM operation_logs ol
-                             WHERE ol.table_name=CASE WHEN im.movement_type='purchase_receipt'
-                                                       THEN 'batches' ELSE 'quotes' END
-                               AND ol.record_id=CASE WHEN im.movement_type='purchase_receipt'
-                                                    THEN im.batch_id ELSE ss.quote_id END), im.id) AS sequence,
-                   im.sn_list
-            FROM inventory_movements im
-            JOIN batches b ON b.id=im.batch_id
-            JOIN products p ON p.id=b.product_id
-            LEFT JOIN shipment_allocations sa ON sa.id=im.shipment_allocation_id
-            LEFT JOIN shipment_snapshots ss ON ss.id=sa.shipment_snapshot_id
-            LEFT JOIN quotes q ON q.id=ss.quote_id
-            LEFT JOIN customers c ON c.id=q.customer_id
-            WHERE im.movement_type IN ('purchase_receipt','sales_shipment')
-              AND im.sn_list LIKE ?
-            """, (f"%{serial}%",)
-        ).fetchall()
-        for row in movement_rows:
-            item = dict(row)
-            if serial not in normalize_sn_list(item["sn_list"]):
-                continue
-            kind = "入库" if item["movement_type"] == "purchase_receipt" else "出库"
-            events.append({
-                "kind": kind, "business_date": item["movement_date"],
-                "record_time": item["created_at"], "sequence": item["sequence"],
-                "event_id": item["id"], "batch_id": item["batch_id"],
-                "quote_id": item["quote_id"], "customer_name": item["customer_name"] or "",
-                "series": item["series"], "cpu": item["cpu"] or "", "restock": None,
-            })
-        return_rows = conn.execute(
-            """
-            SELECT ra.id,sr.id AS return_id,sr.return_date,sr.created_at,ra.restock_quantity,
-                   sa.batch_id,ss.quote_id,c.name AS customer_name,b.product_id,p.series,p.cpu,
-                   COALESCE((SELECT MAX(ol.id) FROM operation_logs ol
-                             WHERE ol.table_name='sales_returns' AND ol.record_id=sr.id), ra.id) AS sequence,
-                   ra.sn_list
-            FROM sales_return_allocations ra
-            JOIN sales_returns sr ON sr.id=ra.sales_return_id
-            JOIN shipment_allocations sa ON sa.id=ra.shipment_allocation_id
-            JOIN shipment_snapshots ss ON ss.id=sa.shipment_snapshot_id
-            JOIN batches b ON b.id=sa.batch_id
-            JOIN products p ON p.id=b.product_id
-            LEFT JOIN quotes q ON q.id=ss.quote_id
-            LEFT JOIN customers c ON c.id=q.customer_id
-            WHERE ra.sn_list LIKE ?
-            """, (f"%{serial}%",)
-        ).fetchall()
-        for row in return_rows:
-            item = dict(row)
-            if serial not in normalize_sn_list(item["sn_list"]):
-                continue
-            events.append({
-                "kind": "销售退货" if item["restock_quantity"] else "销售退货（不回库）",
-                "business_date": item["return_date"], "record_time": item["created_at"],
-                "sequence": item["sequence"], "event_id": item["return_id"],
-                "batch_id": item["batch_id"], "quote_id": item["quote_id"],
-                "customer_name": item["customer_name"] or "", "series": item["series"],
-                "cpu": item["cpu"] or "", "restock": bool(item["restock_quantity"]),
-            })
-        events.sort(key=lambda item: (
-            item["business_date"], item["record_time"] or "", item["sequence"], item["event_id"]
-        ))
-        if sources and not any(event["kind"] == "入库" for event in events):
-            evidence.append("批次记录包含该SN，但缺少可确认的入库事件")
-        if not events:
-            status = "未找到"
-        elif evidence:
-            status = "未知/异常"
-        elif events[-1]["kind"] == "入库" or events[-1].get("restock"):
-            status = "在库"
-        elif events[-1].get("restock") is False:
-            status = "退货未回库"
-        else:
-            status = "已出库"
-        return {"sn": serial, "events": events, "status": status, "evidence": evidence}
-    finally:
-        conn.close()
+def get_sn_lifecycle(sn: str, db_path=None, *, product_id=None) -> dict:
+    from src.models.search_queries import lifecycle
+    return lifecycle(sn, db_path, product_id=product_id)

@@ -35,13 +35,16 @@ _STAMP = """CASE WHEN length(e.created_at)=19 AND
     strftime('%Y-%m-%d %H:%M:%S',e.created_at,'+0 seconds')=e.created_at THEN e.created_at END"""
 
 
-def daily_entries(db_path, day, by_recorded=False):
+def daily_entries(db_path, day, by_recorded=False, *, end=None):
     target = date.fromisoformat(day)
+    last = date.fromisoformat(end or day)
+    if last < target:
+        raise ValueError("结束日期不能早于开始日期")
     if by_recorded:
         condition = f"({_STAMP}) >= ? AND ({_STAMP}) < ?"
-        args = (_utc_midnight(target), _utc_midnight(target + timedelta(days=1)))
+        args = (_utc_midnight(target), _utc_midnight(last + timedelta(days=1)))
     else:
-        condition, args = "e.entry_date=?", (day,)
+        condition, args = "e.entry_date BETWEEN ? AND ?", (day, last.isoformat())
     with closing(connect(db_path, read_only=True)) as conn:
         conn.execute("BEGIN")
         setting = conn.execute("SELECT enabled_at FROM finance_settings WHERE id=1").fetchone()

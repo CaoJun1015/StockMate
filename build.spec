@@ -20,6 +20,7 @@ identity = write_identity(PROJECT_ROOT, Path(workpath))
 # toolchains (for example Poppler) can supply incompatible names such as
 # icuuc.dll, which otherwise get bundled instead of the Windows ICU runtime.
 from PyQt6.QtCore import QLibraryInfo
+from PyInstaller.utils.hooks import collect_data_files
 
 windows_root = Path(os.environ.get('SystemRoot', r'C:\Windows'))
 os.environ['PATH'] = os.pathsep.join([
@@ -35,7 +36,7 @@ a = Analysis(
     ['run.py'],
     pathex=[str(PROJECT_ROOT)],
     binaries=[],
-    datas=[(identity, '.')],
+    datas=[(identity, '.')] + collect_data_files('pypinyin', includes=['*.json']),
     hiddenimports=[
         'PyQt6',
         'PyQt6.QtCore',

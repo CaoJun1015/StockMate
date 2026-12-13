@@ -10,7 +10,7 @@ from src.models.queries import (
     get_customer_reference_counts,
     list_customers,
 )
-from PyQt6.QtCore import QTimer
+from PyQt6.QtCore import QTimer, Qt
 from src.models.finance_queries import (
     get_customer_actual_performance,
     list_counterparty_balances,
@@ -68,7 +68,6 @@ class CustomerTab(QWidget):
         self.customer_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.customer_table.setColumnHidden(0, True)
         self.customer_table.horizontalHeader().setStretchLastSection(True)
-        self.customer_table.doubleClicked.connect(self.on_edit_customer_from_table)
         self.customer_table.cellClicked.connect(self.on_customer_cell_clicked)
         layout.addWidget(self.customer_table)
 
@@ -103,7 +102,8 @@ class CustomerTab(QWidget):
                 self.customer_table.setItem(i, 3, QTableWidgetItem(c.get("qq", "")))
                 self.customer_table.setItem(i, 4, QTableWidgetItem(c.get("phone", "")))
                 self.customer_table.setItem(i, 5, QTableWidgetItem(c.get("note", "")))
-            self.customer_table.resizeColumnsToContents()
+            if not hasattr(self.customer_table, "browse"):
+                self.customer_table.resizeColumnsToContents()
 
         self.on_customer_cell_clicked(self.customer_table.currentRow(), 0)
 
@@ -145,7 +145,7 @@ class CustomerTab(QWidget):
             + (" | 账本启用前历史不完整，未计入实际口径" if not performance["history_complete"] else "")
         )
         
-        with refreshing_table(self.customer_history_table):
+        with refreshing_table(self.customer_history_table, 0):
             self.customer_history_table.setRowCount(len(quotes))
             for i, q in enumerate(quotes):
                 purchase_price = q.get("actual_cost_cents", 0) or 0
@@ -153,6 +153,7 @@ class CustomerTab(QWidget):
                 quantity = q.get("actual_quantity", 0) or 0
                 profit = q.get("actual_profit_cents", 0) or 0
                 self.customer_history_table.setItem(i, 0, QTableWidgetItem(q.get("business_date", "")))
+                self.customer_history_table.item(i,0).setData(Qt.ItemDataRole.UserRole, quotes[i]["id"])
                 self.customer_history_table.setItem(i, 1, QTableWidgetItem(q.get("series", "")))
                 self.customer_history_table.setItem(i, 2, QTableWidgetItem(q.get("cpu", "")))
                 self.customer_history_table.setItem(i, 3, QTableWidgetItem(str(quantity)))
@@ -160,7 +161,8 @@ class CustomerTab(QWidget):
                 self.customer_history_table.setItem(i, 5, QTableWidgetItem(format_yuan(quote_price)))
                 self.customer_history_table.setItem(i, 6, QTableWidgetItem(format_yuan(profit)))
                 self.customer_history_table.setItem(i, 7, QTableWidgetItem(q.get("remark", "")))
-            self.customer_history_table.resizeColumnsToContents()
+            if not hasattr(self.customer_history_table, "browse"):
+                self.customer_history_table.resizeColumnsToContents()
 
     def on_edit_customer_from_table(self):
         row = self.customer_table.currentRow()

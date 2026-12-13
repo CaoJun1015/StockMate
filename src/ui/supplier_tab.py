@@ -4,7 +4,7 @@ from PyQt6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QPushButton, QLabel,
     QLineEdit, QGroupBox, QMessageBox, QAbstractItemView,
 )
-from PyQt6.QtCore import QTimer
+from PyQt6.QtCore import QTimer, Qt
 
 from src.models.queries import (
     get_supplier,
@@ -66,7 +66,6 @@ class SupplierTab(QWidget):
         self.supplier_table.setColumnHidden(0, True)
         self.supplier_table.horizontalHeader().setStretchLastSection(True)
         self.supplier_table.cellClicked.connect(self.on_supplier_cell_clicked)
-        self.supplier_table.doubleClicked.connect(self.on_edit_supplier_from_table)
         layout.addWidget(self.supplier_table)
 
         history_group = QGroupBox("采购历史")
@@ -103,20 +102,22 @@ class SupplierTab(QWidget):
         rows = get_supplier_purchase_history(sid)
 
         total_amount = 0
-        with refreshing_table(self.supplier_history_table):
+        with refreshing_table(self.supplier_history_table, 0):
             self.supplier_history_table.setRowCount(len(rows))
             for i, r in enumerate(rows):
                 price = r.get("purchase_price_cents", 0) or 0
                 quantity = r.get("quantity", 0) or 0
                 total_amount += price * quantity
                 self.supplier_history_table.setItem(i, 0, QTableWidgetItem(r.get("date") or ""))
+                self.supplier_history_table.item(i,0).setData(Qt.ItemDataRole.UserRole, rows[i]["id"])
                 self.supplier_history_table.setItem(i, 1, QTableWidgetItem(r.get("series") or ""))
                 self.supplier_history_table.setItem(i, 2, QTableWidgetItem(r.get("cpu") or ""))
                 self.supplier_history_table.setItem(i, 3, QTableWidgetItem(str(quantity)))
                 self.supplier_history_table.setItem(i, 4, QTableWidgetItem(format_yuan(price)))
                 self.supplier_history_table.setItem(i, 5, QTableWidgetItem(format_yuan(price * quantity)))
                 self.supplier_history_table.setItem(i, 6, QTableWidgetItem(r.get("remark") or ""))
-            self.supplier_history_table.resizeColumnsToContents()
+            if not hasattr(self.supplier_history_table, "browse"):
+                self.supplier_history_table.resizeColumnsToContents()
 
         self.supplier_stats_label.setText(
             f"上游: {supplier_name} | 总批次数: {len(rows)} | "
@@ -135,7 +136,8 @@ class SupplierTab(QWidget):
                 self.supplier_table.setItem(i, 3, QTableWidgetItem(s.get("qq", "")))
                 self.supplier_table.setItem(i, 4, QTableWidgetItem(s.get("phone", "")))
                 self.supplier_table.setItem(i, 5, QTableWidgetItem(s.get("note", "")))
-            self.supplier_table.resizeColumnsToContents()
+            if not hasattr(self.supplier_table, "browse"):
+                self.supplier_table.resizeColumnsToContents()
 
         self.on_supplier_cell_clicked(self.supplier_table.currentRow(), 0)
 

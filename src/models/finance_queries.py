@@ -243,15 +243,16 @@ def list_operating_entries(
         conditions.append("e.source_id=?")
         params.append(str(source_id))
     if keyword:
-        conditions.append(
-            "(COALESCE(e.remark,'') LIKE ? OR COALESCE(e.reason,'') LIKE ? "
-            "OR COALESCE(c.name,'') LIKE ? OR COALESCE(s.name,'') LIKE ?)"
-        )
-        token = f"%{keyword}%"
-        params.extend([token, token, token, token])
-    params.append(limit)
+        # Match the entire voucher before aggregating its lines.
+        conditions.append("""EXISTS (SELECT 1 FROM ledger_lines x
+            LEFT JOIN customers cx ON cx.id=x.customer_id LEFT JOIN suppliers sx ON sx.id=x.supplier_id
+            WHERE x.entry_id=e.id AND matches_text(?,e.id,e.remark,e.reason,cx.name,sx.name))""")
+        params.append(keyword)
+    params.append(-1 if limit is None else limit)
+    from src.utils.matching import register_match
     conn = connect(db_path, read_only=True)
     try:
+        register_match(conn)
         return [
             dict(row)
             for row in conn.execute(

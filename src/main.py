@@ -124,23 +124,32 @@ class MainWindow(QMainWindow):
         self.statement_btn = QPushButton("对账单")
         self.statement_btn.setObjectName("ghostBtn")
         self.statement_btn.clicked.connect(self.on_statement)
-        self.follow_up_btn = QPushButton("🔔 跟单提醒")
+        self.follow_up_btn = QPushButton("跟单提醒")
         self.follow_up_btn.setObjectName("ghostBtn")
         self.follow_up_btn.clicked.connect(self.on_follow_up)
-        self.report_btn = QPushButton("📊 月度报告")
+        self.report_btn = QPushButton("月度报告")
         self.report_btn.setObjectName("ghostBtn")
         self.report_btn.clicked.connect(self.on_monthly_report)
-        self.diagnose_btn = QPushButton("🔧 远程诊断")
+        self.diagnose_btn = QPushButton("远程诊断")
         self.diagnose_btn.setObjectName("ghostBtn")
         self.diagnose_btn.clicked.connect(self.on_remote_diagnose)
         self.shipment_flow_btn = QPushButton("SN 批量校验与出库单生成")
         self.shipment_flow_btn.setObjectName("ghostBtn")
         self.shipment_flow_btn.clicked.connect(self.on_shipment_flow)
 
-        search_label = QLabel("🔍")
+        search_label = QLabel("机型")
         search_label.setToolTip("搜索机型、CPU 或关键字")
         top_bar.addWidget(search_label)
         top_bar.addWidget(self.search_edit)
+        self.global_btn = QPushButton("全局搜索  Ctrl+K")
+        self.global_btn.setObjectName("primaryBtn")
+        self.global_btn.clicked.connect(self.open_search)
+        top_bar.addWidget(self.global_btn)
+        self.return_btn = QPushButton("‹ 返回搜索")
+        self.return_btn.hide()
+        from src.ui.workflow import resume
+        self.return_btn.clicked.connect(lambda:resume(self))
+        self.return_state = None
         top_bar.addStretch()
 
         def _add_sep(layout):
@@ -176,6 +185,7 @@ class MainWindow(QMainWindow):
             if index in (1, 4):
                 _add_sep(data_bar)
         data_bar.insertSpacing(0, 4)
+        data_bar.addWidget(self.return_btn)
         data_bar.addStretch()
         toolbar.addLayout(data_bar)
         main_layout.addLayout(toolbar)
@@ -199,23 +209,23 @@ class MainWindow(QMainWindow):
         splitter.setSizes([600, 450])
 
         tab_layout.addWidget(splitter)
-        self.tabs.addTab(tab_products, "📋 机型管理")
+        self.tabs.addTab(tab_products, "机型管理")
 
         # === Tab 2: 客户管理 ===
         tab_customers = self._build_customer_tab()
-        self.tabs.addTab(tab_customers, "👤 客户管理")
+        self.tabs.addTab(tab_customers, "客户管理")
 
         # === Tab 3: 上游管理 ===
         tab_suppliers = self._build_supplier_tab()
-        self.tabs.addTab(tab_suppliers, "🏭 上游管理")
+        self.tabs.addTab(tab_suppliers, "上游管理")
 
         # === Tab 4: 报价记录 ===
         tab_records = self._build_records_tab()
-        self.tabs.addTab(tab_records, "📊 报价记录")
+        self.tabs.addTab(tab_records, "报价记录")
 
         # === Tab 5: 账款管理 ===
         self.finance_tab = FinanceTab(self)
-        self.tabs.addTab(self.finance_tab, "💰 财务记账")
+        self.tabs.addTab(self.finance_tab, "财务记账")
         # One-release UI compatibility for external scripts/tests.
         for name in (
             "receivable_table", "payable_table", "payment_flow_table",
@@ -245,9 +255,24 @@ class MainWindow(QMainWindow):
         self.finance_tab.refresh()
         self.tabs.currentChanged.connect(self._refresh_selected_tab)
 
-        # 启用所有表格的列头排序
-        for table in self.findChildren(QTableWidget):
-            table.setSortingEnabled(True)
+        from src.ui.controls import setup_tables, Keys
+        setup_tables(self)
+        self.keys = Keys(self)
+
+    def dispatch_business(self, dialog, hit, label):
+        from src.ui.workflow import dispatch
+        dispatch(self,dialog,hit,label)
+
+    def open_search(self):
+        from src.ui.search import SearchWindow
+        if not hasattr(self,"search_dialog"):
+            self.search_dialog = SearchWindow(self,self.db_path,dispatch=self.dispatch_business)
+        dialog = self.search_dialog
+        if dialog.current:
+            dialog.refresh_detail()
+        dialog.edit.setFocus()
+        dialog.edit.selectAll()
+        dialog.exec()
 
     def _build_data_safety_menu(self):
         data_menu = self.menuBar().addMenu("数据安全")
@@ -679,6 +704,9 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         if has_background_tasks(self):
             QMessageBox.information(self, "任务进行中", "读取或导出正在完成；为保护输出文件，请完成后再关闭窗口。")
+            event.ignore()
+            return
+        if not self.quote_panel.allow_discard():
             event.ignore()
             return
         super().closeEvent(event)

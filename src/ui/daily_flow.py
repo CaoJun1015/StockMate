@@ -1,22 +1,25 @@
-"""Browse original vouchers and reconcile a selected day's activity."""
+"""Browse and reconcile original vouchers across a local date range."""
 from io import BytesIO
+from dataclasses import replace
 from pathlib import Path
 
 from PyQt6.QtCore import QDate, QSignalBlocker, Qt
 from PyQt6.QtWidgets import (
     QComboBox, QDateEdit, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QMessageBox, QPushButton,
-    QTextEdit, QVBoxLayout,
+    QLineEdit, QTextEdit, QVBoxLayout,
 )
 
 from src.models.connection import get_database_path
 from src.models.daily_queries import linked_entries
 from src.models.finance_queries import get_operating_entry_detail
-from src.services.daily_service import load_day
+from src.services.daily_service import load_range
 from src.services.payment_service import PaymentService
 from src.services.reconciliation_service import ReconciliationService
 from src.ui.data_center import _buttons, _fill, _history, _label, _table
 from src.ui.display_labels import event_label, format_source_label
 from src.ui.payment_flow import document_picker, money, show_receipt
+from src.ui.tables import Browse, dates, position, restore_position
+from src.utils.matching import rank
 from src.utils.money import cents_to_decimal
 
 
@@ -70,7 +73,7 @@ def export_day(report, path):
     book = Workbook()
     summary = book.active
     summary.title = "分类汇总"
-    summary.append([report.basis, report.day, report.zone, report.note])
+    summary.append([report.basis, report.period, report.zone, report.note, "关键词", report.keyword])
     summary.append(["筛选", event_label(report.kind) or "全部类型", report.party or "全部主体",
                     "凭证张数", len(report.records), "全库录入时间待核实", report.unknown_count])
     summary.append([v for k, amount in report.totals.items() for v in (k + "（元）", cents_to_decimal(amount))])
@@ -156,23 +159,40 @@ class DailyFlow(QDialog):
         self.day.setCalendarPopup(True)
         self.basis = QComboBox()
         self.basis.addItems(["业务日期", "凭证录入时间"])
+        self.end = QDateEdit(self.day.date())
+        self.end.setCalendarPopup(True)
+        self.end.setDisplayFormat("yyyy-MM-dd")
+        self.keyword = QLineEdit()
+        self.keyword.setPlaceholderText("查找凭证、主体、备注或拼音首字母")
+        self.keyword.setClearButtonEnabled(True)
+        self.stack = []
+        self.order_by = None
         self.kind, self.party = QComboBox(), QComboBox()
         self.party.setMaximumWidth(240)
         filters.addWidget(self.basis)
-        for label, offset in (("前一天", -1), ("今天", 0), ("后一天", 1)):
+        filters.addWidget(self.day)
+        filters.addWidget(_label("至"))
+        filters.addWidget(self.end)
+        dates(filters, self.day, self.end, self.reload)
+        for label, offset in (("前一天",-1),("今天",0),("后一天",1)):
             button = QPushButton(label)
-            button.clicked.connect(lambda _, n=offset: self.day.setDate(
-                self.day.date().addDays(n) if n else QDate.currentDate()))
+            button.clicked.connect(lambda _, n=offset: self.single(self.day.date().addDays(n) if n else QDate.currentDate()))
             filters.addWidget(button)
-            if offset == -1:
-                filters.addWidget(self.day)
+        self.back = QPushButton("返回原范围")
+        self.back.clicked.connect(self.go_back)
+        self.back.hide()
+        filters.addWidget(self.back)
+        filters.addStretch()
+        filters = QHBoxLayout()
+        root.addLayout(filters)
+        filters.addWidget(self.keyword, 1)
         filters.addWidget(self.kind)
         filters.addWidget(self.party)
         clear = QPushButton("清除筛选")
         clear.clicked.connect(self.reset)
         filters.addWidget(clear)
         refresh = QPushButton("刷新")
-        refresh.clicked.connect(self.reload)
+        refresh.clicked.connect(self.refresh_here)
         filters.addWidget(refresh)
         self.header, self.metrics = _label(""), _label("")
         root.addWidget(self.header)
@@ -185,12 +205,15 @@ class DailyFlow(QDialog):
         self.summary.cellClicked.connect(self.pick_kind)
         root.addWidget(self.summary)
         self.table = _table(COLUMNS)
-        self.table.cellDoubleClicked.connect(self.open_row)
+        Browse(self.table, "daily-read" if readonly else "daily", self.open_row, sort=self.sort_rows,
+               locked=(5,6) if readonly else (), find=self.keyword.setFocus)
+        Browse(self.summary, "daily-summary")
         root.addWidget(self.table, 1)
         self.summary.setHidden(readonly)
         self.metrics.setHidden(readonly)
-        for index in (5, 6):
-            self.table.setColumnHidden(index, readonly)
+        if readonly:
+            for index in (5, 6):
+                self.table.setColumnHidden(index, True)
         pages = QHBoxLayout()
         root.addLayout(pages)
         self.position = _label("")
@@ -208,10 +231,53 @@ class DailyFlow(QDialog):
         _buttons(root, ("查看凭证及原单", self.open_row), ("按另一日期定位此凭证", self.locate),
                  ("自动对账", self.reconcile), ("关闭", self.accept))
         self.basis.currentIndexChanged.connect(self.reload)
-        self.day.dateChanged.connect(self.reload)
+        self.day.dateChanged.connect(self.start_changed)
+        self.end.dateChanged.connect(self.reload)
+        self.keyword.textChanged.connect(self.apply_filter)
         self.kind.currentIndexChanged.connect(self.apply_filter)
         self.party.currentIndexChanged.connect(self.apply_filter)
         self.reload()
+
+    def sort_rows(self, sort):
+        self.order_by = sort
+        if getattr(self, "all_rows", None):
+            self.apply_filter()
+
+    def start_changed(self, day):
+        if self.report and self.report.day != self.report.end:
+            self.reload()
+        else:
+            self.single(day)
+
+    def single(self, day):
+        with QSignalBlocker(self.day), QSignalBlocker(self.end):
+            self.day.setDate(day)
+            self.end.setDate(day)
+        self.reload()
+
+    def go_back(self):
+        if self.stack:
+            first, last, basis, page, state, kind, party, keyword = self.stack.pop()
+            with QSignalBlocker(self.day), QSignalBlocker(self.end), QSignalBlocker(self.basis), QSignalBlocker(self.keyword):
+                self.day.setDate(first)
+                self.end.setDate(last)
+                self.basis.setCurrentIndex(basis)
+                self.keyword.setText(keyword)
+            self.reload()
+            self.kind.setCurrentIndex(max(0,self.kind.findData(kind)))
+            self.party.setCurrentIndex(max(0,self.party.findData(party)))
+            self.goto(page)
+            restore_position(self.table, state)
+            self.back.setVisible(bool(self.stack))
+
+    def refresh_here(self):
+        old, page = position(self.table), getattr(self, "page", 0)
+        self.reload()
+        if self.report:
+            match = next((i for i,r in enumerate(self.report.records) if str(r["id"])==old[0]),None)
+            self.goto(page if match is None else match//self.page_size)
+            if not restore_position(self.table, old) and old[0] is not None:
+                self.position.setText("原凭证已不在当前页，请核对筛选条件。")
 
     def reload(self):
         self.all_rows = self.report = None
@@ -222,7 +288,7 @@ class DailyFlow(QDialog):
         self.summary.setRowCount(0)
         day = self.day.date().toString("yyyy-MM-dd")
         try:
-            self.all_rows = load_day(self.path, day, by_recorded=bool(self.basis.currentIndex()), readonly=self.readonly)
+            self.all_rows = load_range(self.path, day, self.end.date().toString("yyyy-MM-dd"), by_recorded=bool(self.basis.currentIndex()), readonly=self.readonly)
         except Exception as exc:
             self.header.setText(f"读取失败，请重新核对当前库。\n{self.path}\n{exc}")
             return
@@ -242,19 +308,30 @@ class DailyFlow(QDialog):
         self.apply_filter()
 
     def reset(self):
+        self.keyword.clear()
         self.kind.setCurrentIndex(0)
         self.party.setCurrentIndex(0)
 
     def pick_kind(self, index, column):
         if self.report:
-            self.kind.setCurrentIndex(self.kind.findData(list(self.report.breakdown)[index]))
+            self.kind.setCurrentIndex(self.kind.findData(next((k for k in self.report.breakdown if event_label(k) == self.summary.item(index,0).text()), "")))
 
     def apply_filter(self):
         if self.all_rows is None:
             return
         self.report = r = self.all_rows.filter(self.kind.currentData(), self.party.currentData())
+        keyword = self.keyword.text().strip()
+        rows = [row for row in r.records if not keyword or rank(keyword, *_record(row)) is not None]
+        if self.order_by:
+            col, desc = self.order_by
+            field = {0:"id",5:"amount",6:"refund",7:"quantity",8:"restocked"}.get(col)
+            def key(row):
+                val = row[field] if field else _record(row)[col]
+                return val is not None, val
+            rows.sort(key=key, reverse=desc)
+        self.report = r = replace(r, records=tuple(rows), keyword=keyword)
         warning = f"　全库录入时间待核实 {r.unknown_count} 张" if r.unknown_count else ""
-        heading = f"{r.basis}　{r.day}　{r.zone}　{r.note}{warning}"
+        heading = f"{r.basis}　{r.period}　{r.zone}　{r.note}{warning}"
         if not r.records:
             heading += f"\n当前库 {self.path}\n未找到凭证。请清除筛选、切换日期口径或核对当前库。"
         self.header.setText(heading)
@@ -263,6 +340,7 @@ class DailyFlow(QDialog):
         if r.can_summarize:
             self.metrics.setText(f"共 {len(r.records)} 张　" + "　　".join(f"{k} {money(v)}" for k, v in r.totals.items()))
             _fill(self.summary, _summary_rows(r))
+            self.summary.browse.prepare()
             self.export.setEnabled(bool(r.records))
         self.goto(0)
 
@@ -273,6 +351,7 @@ class DailyFlow(QDialog):
         self.page = max(0, min(page, (count - 1) // self.page_size))
         start = self.page * self.page_size
         _fill(self.table, (_record(row) for row in self.report.records[start:start+self.page_size]))
+        self.table.browse.prepare()
         for table, indices in ((self.table, (5, 6)), (self.summary, (2, 3, 4, 5))):
             for i in range(table.rowCount()):
                 for j in indices:
@@ -284,7 +363,8 @@ class DailyFlow(QDialog):
     def selected(self):
         index = self.table.currentRow()
         if self.report and index >= 0:
-            return self.report.records[self.page * self.page_size + index]
+            number = int(self.table.item(index, 0).text())
+            return next((r for r in self.report.records if r["id"] == number), None)
         QMessageBox.information(self, "每日业务流水", "请先选择一张凭证。")
 
     def locate(self):
@@ -295,9 +375,17 @@ class DailyFlow(QDialog):
         if not target:
             QMessageBox.information(self, "录入时间待核实", "无法按录入时间定位这张凭证。")
             return
-        with QSignalBlocker(self.day):
-            self.day.setDate(QDate.fromString(target, "yyyy-MM-dd"))
-        self.basis.setCurrentIndex(1 - self.basis.currentIndex())
+        self.stack.append((self.day.date(), self.end.date(), self.basis.currentIndex(), self.page,
+                           position(self.table), self.kind.currentData(), self.party.currentData(), self.keyword.text()))
+        self.back.show()
+        if not self.report.day <= target <= self.report.end:
+            with QSignalBlocker(self.day), QSignalBlocker(self.end):
+                self.day.setDate(QDate.fromString(target, "yyyy-MM-dd"))
+                self.end.setDate(self.day.date())
+        with QSignalBlocker(self.basis), QSignalBlocker(self.keyword):
+            self.basis.setCurrentIndex(1 - self.basis.currentIndex())
+            self.keyword.clear()
+        self.reload()
         if self.report:
             for index, item in enumerate(self.report.records):
                 if item["id"] == row["id"]:
@@ -326,7 +414,7 @@ class DailyFlow(QDialog):
     def save(self):
         if not self.report or not self.report.can_summarize:
             return
-        path, _ = QFileDialog.getSaveFileName(self, "导出每日业务流水", f"每日流水-{self.report.day}.xlsx", "Excel (*.xlsx)")
+        path, _ = QFileDialog.getSaveFileName(self, "导出每日业务流水", f"每日流水-{self.report.period}.xlsx", "Excel (*.xlsx)")
         if path:
             try:
                 export_day(self.report, path)
