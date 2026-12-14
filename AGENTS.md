@@ -1,7 +1,7 @@
-# StockMate 开发入口
+# StockMate 独立实验入口
 
-本仓库是用户确认的唯一开发主线。当前代码为应用 1.19.0、schema 9，实际版本以 [src/version.py](src/version.py) 的 APP_VERSION 和 [src/models/schema.py](src/models/schema.py) 的 SCHEMA_VERSION 为准。a7086077cd52c93e9577e29267feaa150bfeda31（应用 1.17.1 / schema 7）仅为历史回滚基线，不代表当前版本；后续在此基础上推进。未跟踪文件须单独核对，不自动视为该提交内容。
+本仓库仅用于独立实验，开发主线 `main集成` 保持只读。实验分支为 `experiment/stockmate`，固定对照为 `baseline/stockmate-1.19.0`（`79c8ea4`），应用 [1.19.0](src/version.py)、[schema 9](src/models/schema.py)。未跟踪文件须单独核对，不自动视为该提交内容。
 
-每次开发、修复、迁移和发布前，必须先阅读并遵循 [StockMate 开发与数据安全边界](docs/StockMate开发与数据安全边界.md)。正文是统一约束，包含 B01–B13、D01–D06、现有差距、验收矩阵和交付模板。
+每次开发、修复、重构、迁移、测试方案设计和发布前，先按工作区约定只读查阅 `main集成/docs/StockMate开发与数据安全边界.md`。仓内[基线随附正文](docs/StockMate开发与数据安全边界.md)保留原有引用，不在实验中独立修订。再核对[实验 PRD](docs/prd/StockMate代码减半与行为验证实验PRD.md) §2.2 实验边界及 §5 阶段条件。
 
 开始前核对本仓库版本与未提交改动，列出涉及条款；完成后报告实际验证与未完成项。不得把现有兼容逻辑或历史债务当作新的豁免。独立迁出此仓库时必须一并迁移正文并修复本入口，不能忽略缺失的规范。
