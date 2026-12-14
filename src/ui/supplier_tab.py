@@ -1,9 +1,5 @@
 """供应商管理 Tab"""
-from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout,
-    QTableWidget, QTableWidgetItem, QPushButton, QLabel,
-    QLineEdit, QGroupBox, QMessageBox, QAbstractItemView,
-)
+from PyQt6.QtWidgets import QWidget, QTableWidgetItem, QMessageBox
 from PyQt6.QtCore import QTimer, Qt
 
 from src.models.queries import (
@@ -15,6 +11,7 @@ from src.models.queries import (
 from src.services.exceptions import ServiceError
 from src.services.party_service import SupplierService
 from src.ui.dialogs import CustomerDialog
+from src.ui.party_tables import build_party_tables, fill_contacts
 from src.ui.utils import refreshing_table
 from src.utils.money import format_yuan
 
@@ -37,54 +34,13 @@ class SupplierTab(QWidget):
         self._build_ui()
 
     def _build_ui(self):
-        layout = QVBoxLayout(self)
-
-        btn_row = QHBoxLayout()
-        add_btn = QPushButton("+ 新增上游")
-        add_btn.setObjectName("primaryBtn")
-        add_btn.clicked.connect(self.on_add_supplier)
-        del_btn = QPushButton("删除上游")
-        del_btn.setObjectName("dangerBtn")
-        del_btn.clicked.connect(self.on_delete_supplier)
-        btn_row.addWidget(add_btn)
-        btn_row.addWidget(del_btn)
-        btn_row.addStretch()
-
-        self.supplier_search = QLineEdit()
-        self.supplier_search.setObjectName("globalSearch")
-        self.supplier_search.setPlaceholderText("搜索上游...")
-        self.supplier_search.textChanged.connect(lambda: self._search_timer.start())
-        btn_row.addWidget(self.supplier_search)
-        layout.addLayout(btn_row)
-
-        self.supplier_table = QTableWidget()
-        self.supplier_table.setAlternatingRowColors(True)
-        self.supplier_table.setColumnCount(6)
-        self.supplier_table.setHorizontalHeaderLabels(["ID", "名称", "微信", "QQ", "电话", "备注"])
-        self.supplier_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.supplier_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.supplier_table.setColumnHidden(0, True)
-        self.supplier_table.horizontalHeader().setStretchLastSection(True)
-        self.supplier_table.cellClicked.connect(self.on_supplier_cell_clicked)
-        layout.addWidget(self.supplier_table)
-
-        history_group = QGroupBox("采购历史")
-        history_layout = QVBoxLayout(history_group)
-
-        self.supplier_stats_label = QLabel("请选择上游查看采购历史")
-        self.supplier_stats_label.setObjectName("summaryLabel")
-        history_layout.addWidget(self.supplier_stats_label)
-
-        self.supplier_history_table = QTableWidget()
-        self.supplier_history_table.setAlternatingRowColors(True)
-        self.supplier_history_table.setColumnCount(7)
-        self.supplier_history_table.setHorizontalHeaderLabels(["入库日期", "机型", "CPU", "数量", "购入价", "总金额", "备注"])
-        self.supplier_history_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.supplier_history_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.supplier_history_table.horizontalHeader().setStretchLastSection(True)
-        history_layout.addWidget(self.supplier_history_table)
-
-        layout.addWidget(history_group)
+        (self.supplier_search, self.supplier_table,
+         self.supplier_stats_label, self.supplier_history_table) = build_party_tables(
+            self, "上游", "采购历史",
+            ['入库日期', '机型', 'CPU', '数量', '购入价', '总金额', '备注'],
+            add=self.on_add_supplier, delete=self.on_delete_supplier,
+            clicked=self.on_supplier_cell_clicked, timer=self._search_timer,
+        )
 
     def on_supplier_cell_clicked(self, row, col):
         if row < 0:
@@ -126,19 +82,7 @@ class SupplierTab(QWidget):
 
     def refresh_supplier_list(self):
         keyword = self.supplier_search.text().strip()
-        suppliers = list_suppliers(keyword)
-        with refreshing_table(self.supplier_table, key_column=0):
-            self.supplier_table.setRowCount(len(suppliers))
-            for i, s in enumerate(suppliers):
-                self.supplier_table.setItem(i, 0, QTableWidgetItem(str(s["id"])))
-                self.supplier_table.setItem(i, 1, QTableWidgetItem(s["name"]))
-                self.supplier_table.setItem(i, 2, QTableWidgetItem(s.get("wechat", "")))
-                self.supplier_table.setItem(i, 3, QTableWidgetItem(s.get("qq", "")))
-                self.supplier_table.setItem(i, 4, QTableWidgetItem(s.get("phone", "")))
-                self.supplier_table.setItem(i, 5, QTableWidgetItem(s.get("note", "")))
-            if not hasattr(self.supplier_table, "browse"):
-                self.supplier_table.resizeColumnsToContents()
-
+        fill_contacts(self.supplier_table, list_suppliers(keyword))
         self.on_supplier_cell_clicked(self.supplier_table.currentRow(), 0)
 
     def on_add_supplier(self):

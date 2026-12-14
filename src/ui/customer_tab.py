@@ -1,9 +1,5 @@
 """客户管理 Tab"""
-from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout,
-    QTableWidget, QTableWidgetItem, QPushButton, QLabel,
-    QLineEdit, QGroupBox, QMessageBox, QAbstractItemView,
-)
+from PyQt6.QtWidgets import QWidget, QTableWidgetItem, QMessageBox
 
 from src.models.queries import (
     get_customer,
@@ -18,6 +14,7 @@ from src.models.finance_queries import (
 from src.services.exceptions import ServiceError
 from src.services.party_service import CustomerService
 from src.ui.dialogs import CustomerDialog
+from src.ui.party_tables import build_party_tables, fill_contacts
 from src.ui.utils import refreshing_table
 from src.utils.money import format_yuan
 
@@ -40,71 +37,18 @@ class CustomerTab(QWidget):
         self._build_ui()
     
     def _build_ui(self):
-        layout = QVBoxLayout(self)
-
-        btn_row = QHBoxLayout()
-        add_btn = QPushButton("+ 新增客户")
-        add_btn.setObjectName("primaryBtn")
-        add_btn.clicked.connect(self.on_add_customer)
-        del_btn = QPushButton("删除客户")
-        del_btn.setObjectName("dangerBtn")
-        del_btn.clicked.connect(self.on_delete_customer)
-        btn_row.addWidget(add_btn)
-        btn_row.addWidget(del_btn)
-        btn_row.addStretch()
-
-        self.customer_search = QLineEdit()
-        self.customer_search.setObjectName("globalSearch")
-        self.customer_search.setPlaceholderText("搜索客户...")
-        self.customer_search.textChanged.connect(lambda: self._search_timer.start())
-        btn_row.addWidget(self.customer_search)
-        layout.addLayout(btn_row)
-
-        self.customer_table = QTableWidget()
-        self.customer_table.setAlternatingRowColors(True)
-        self.customer_table.setColumnCount(6)
-        self.customer_table.setHorizontalHeaderLabels(["ID", "名称", "微信", "QQ", "电话", "备注"])
-        self.customer_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.customer_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.customer_table.setColumnHidden(0, True)
-        self.customer_table.horizontalHeader().setStretchLastSection(True)
-        self.customer_table.cellClicked.connect(self.on_customer_cell_clicked)
-        layout.addWidget(self.customer_table)
-
-        history_group = QGroupBox("实际成交历史")
-        history_layout = QVBoxLayout(history_group)
-
-        self.customer_stats_label = QLabel("请选择客户查看实际成交历史")
-        self.customer_stats_label.setObjectName("summaryLabel")
-        history_layout.addWidget(self.customer_stats_label)
-
-        self.customer_history_table = QTableWidget()
-        self.customer_history_table.setAlternatingRowColors(True)
-        self.customer_history_table.setColumnCount(8)
-        self.customer_history_table.setHorizontalHeaderLabels(["业务日期", "机型", "CPU", "净数量", "实际成本", "实际销售", "实际毛利", "备注"])
-        self.customer_history_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.customer_history_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.customer_history_table.horizontalHeader().setStretchLastSection(True)
+        (self.customer_search, self.customer_table,
+         self.customer_stats_label, self.customer_history_table) = build_party_tables(
+            self, "客户", "实际成交历史",
+            ['业务日期', '机型', 'CPU', '净数量', '实际成本', '实际销售', '实际毛利', '备注'],
+            add=self.on_add_customer, delete=self.on_delete_customer,
+            clicked=self.on_customer_cell_clicked, timer=self._search_timer,
+        )
         self.customer_history_table.setColumnWidth(7, 120)
-        history_layout.addWidget(self.customer_history_table)
 
-        layout.addWidget(history_group)
-    
     def refresh_customer_list(self):
         keyword = self.customer_search.text().strip()
-        customers = list_customers(keyword)
-        with refreshing_table(self.customer_table, key_column=0):
-            self.customer_table.setRowCount(len(customers))
-            for i, c in enumerate(customers):
-                self.customer_table.setItem(i, 0, QTableWidgetItem(str(c["id"])))
-                self.customer_table.setItem(i, 1, QTableWidgetItem(c["name"]))
-                self.customer_table.setItem(i, 2, QTableWidgetItem(c.get("wechat", "")))
-                self.customer_table.setItem(i, 3, QTableWidgetItem(c.get("qq", "")))
-                self.customer_table.setItem(i, 4, QTableWidgetItem(c.get("phone", "")))
-                self.customer_table.setItem(i, 5, QTableWidgetItem(c.get("note", "")))
-            if not hasattr(self.customer_table, "browse"):
-                self.customer_table.resizeColumnsToContents()
-
+        fill_contacts(self.customer_table, list_customers(keyword))
         self.on_customer_cell_clicked(self.customer_table.currentRow(), 0)
 
     def on_add_customer(self):
