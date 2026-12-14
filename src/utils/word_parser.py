@@ -75,93 +75,45 @@ def parse_word_pricelist(filepath):
     return products
 
 
+def _segments(text):
+    """以至少三个连续空格或制表符分隔，忽略空片段。"""
+    for part in re.split(r'[ \t]{3,}', text.strip()):
+        part = part.strip()
+        if part:
+            yield part
+
+
 def extract_text_from_docx(doc):
-    """从python-docx Document对象提取文本"""
-    raw_segments = []
-    
-    for paragraph in doc.paragraphs:
-        text = paragraph.text.strip()
-        if not text:
-            continue
-        # 按两个以上连续空格或制表符拆分
-        parts = re.split(r'[ \t]{3,}', text)
-        for p in parts:
-            p = p.strip()
-            if p:
-                raw_segments.append(p)
-    
-    # 如果没有段落，尝试从表格提取
-    if not raw_segments and doc.tables:
+    """优先使用段落，只有段落为空时才读取表格。"""
+    segments = [part for paragraph in doc.paragraphs for part in _segments(paragraph.text)]
+    if not segments and doc.tables:
         for table in doc.tables:
             for row in table.rows:
                 for cell in row.cells:
-                    text = cell.text.strip()
-                    if text:
-                        parts = re.split(r'[ \t]{3,}', text)
-                        for p in parts:
-                            p = p.strip()
-                            if p:
-                                raw_segments.append(p)
-    
-    return raw_segments
+                    segments.extend(_segments(cell.text))
+    return segments
 
 
 def extract_text_from_xml(filepath):
-    """直接从docx的XML结构提取文本（兼容WPS）"""
-    raw_segments = []
-    
-    # docx文件实际上是ZIP压缩包
+    """直接从 docx 的 XML 结构提取文本（兼容 WPS）。"""
     with zipfile.ZipFile(filepath, 'r') as zf:
-        # 读取document.xml
         if 'word/document.xml' not in zf.namelist():
             raise Exception("无法找到document.xml")
-        
-        with zf.open('word/document.xml') as doc_xml:
-            content = doc_xml.read()
-            
-            # 解析XML
-            root = ET.fromstring(content)
-            
-            # 定义命名空间
-            namespaces = {
-                'w': 'http://schemas.openxmlformats.org/wordprocessingml/2006/main',
-                'wps': 'http://schemas.wps.cn/officeDocument/2006/main'  # WPS命名空间
-            }
-            
-            # 查找所有文本节点
-            for para in root.findall('.//w:p', namespaces):
-                para_text = []
-                for text_elem in para.findall('.//w:t', namespaces):
-                    if text_elem.text:
-                        para_text.append(text_elem.text)
-                
-                text = ''.join(para_text).strip()
-                if text:
-                    parts = re.split(r'[ \t]{3,}', text)
-                    for p in parts:
-                        p = p.strip()
-                        if p:
-                            raw_segments.append(p)
-            
-            # 如果没有找到段落，尝试表格
-            if not raw_segments:
-                for table in root.findall('.//w:tbl', namespaces):
-                    for row in table.findall('.//w:tr', namespaces):
-                        for cell in row.findall('.//w:tc', namespaces):
-                            cell_text = []
-                            for text_elem in cell.findall('.//w:t', namespaces):
-                                if text_elem.text:
-                                    cell_text.append(text_elem.text)
-                            
-                            text = ''.join(cell_text).strip()
-                            if text:
-                                parts = re.split(r'[ \t]{3,}', text)
-                                for p in parts:
-                                    p = p.strip()
-                                    if p:
-                                        raw_segments.append(p)
-    
-    return raw_segments
+        root = ET.fromstring(zf.read('word/document.xml'))
+
+    namespaces = {'w': 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'}
+
+    def text_parts(node):
+        text = ''.join(t.text or '' for t in node.findall('.//w:t', namespaces))
+        return _segments(text)
+
+    segments = [part for para in root.findall('.//w:p', namespaces) for part in text_parts(para)]
+    if not segments:
+        for table in root.findall('.//w:tbl', namespaces):
+            for row in table.findall('.//w:tr', namespaces):
+                for cell in row.findall('.//w:tc', namespaces):
+                    segments.extend(text_parts(cell))
+    return segments
 
 
 def _is_tail_fragment(text):
@@ -176,57 +128,33 @@ def _is_tail_fragment(text):
         return True
     if re.match(r'^(新品|黑色|白色|碳晶灰|鸽子灰|银灰|WIN\d+)', text):
         return True
-    # 不包含任何前缀关键词
-    for prefix in KNOWN_PREFIXES:
-        if text.startswith(prefix):
-            return False
-    # 很短的文本视为碎片
-    if len(text) < 10:
-        return True
-    return False
+    return len(text) < 10 and not text.startswith(tuple(KNOWN_PREFIXES))
 
 
 def _split_by_prefix(text):
-    """按已知机型前缀分割一段文本为多条记录"""
-    # 找到所有前缀出现位置
-    positions = []
+    """同一位置可能命中长短多个前缀，只需要一个切分点。"""
+    positions = set()
     for prefix in KNOWN_PREFIXES:
-        start = 0
-        while True:
-            idx = text.find(prefix, start)
-            if idx == -1:
-                break
-            # 检查是否是单词边界
-            if idx > 0 and (text[idx-1].isalnum() or text[idx-1] in '））'):
-                start = idx + 1
-                continue
-            positions.append((idx, len(prefix)))
-            start = idx + 1
+        pos = text.find(prefix)
+        while pos != -1:
+            if pos == 0 or not (text[pos-1].isalnum() or text[pos-1] == '）'):
+                positions.add(pos)
+            pos = text.find(prefix, pos + 1)
 
     if not positions:
         return [text]
 
-    # 按位置排序
-    positions.sort(key=lambda x: x[0])
+    starts = sorted(positions)
+    ends = starts[1:] + [len(text)]
+    return [text[start:end].strip() for start, end in zip(starts, ends)]
 
-    # 按前缀位置分割
-    parts = []
-    for i, (pos, _) in enumerate(positions):
-        if i == 0:
-            continue
-        # 从前一个前缀到当前前缀
-        prev_pos = positions[i-1][0]
-        part = text[prev_pos:pos].strip()
-        if part:
-            parts.append(part)
 
-    # 最后一个
-    last_pos = positions[-1][0]
-    tail = text[last_pos:].strip()
-    if tail:
-        parts.append(tail)
-
-    return parts
+def _expand_sizes(text):
+    """先处理成对的容量，再处理单个容量，保留原来的匹配次序。"""
+    text = re.sub(r'/(\d+)/(\d+)T', r' \1 \2T', text)
+    text = re.sub(r'/(\d+)/(\d+)G', r' \1 \2G', text)
+    text = re.sub(r'/(\d+)T', r' \1T', text)
+    return re.sub(r'/(\d+)G', r' \1G', text)
 
 
 def _parse_single_record(text):
@@ -270,12 +198,7 @@ def _parse_single_record(text):
         result["series"] = "未识别"
         return None
 
-    # ---- 预处理：将斜杠分隔的格式（/32/1T）转为空格 ----
-    # 小新系列的典型格式: ultra5-225/32/1T → ultra5-225 32 1T
-    remainder = re.sub(r'/(\d+)/(\d+)T', r' \1 \2T', remainder)
-    remainder = re.sub(r'/(\d+)/(\d+)G', r' \1 \2G', remainder)
-    remainder = re.sub(r'/(\d+)T', r' \1T', remainder)
-    remainder = re.sub(r'/(\d+)G', r' \1G', remainder)
+    remainder = _expand_sizes(remainder)
 
     # ---- 3. 提取 CPU ----
     cpu_m = CPU_PATTERN.search(remainder)
@@ -294,11 +217,7 @@ def _parse_single_record(text):
                 remainder = raw[len(series_clean):].strip()
             else:
                 remainder = raw.replace(series_clean, "", 1).strip()
-            # 重新对 remainder 做斜杠预处理
-            remainder = re.sub(r'/(\d+)/(\d+)T', r' \1 \2T', remainder)
-            remainder = re.sub(r'/(\d+)/(\d+)G', r' \1 \2G', remainder)
-            remainder = re.sub(r'/(\d+)T', r' \1T', remainder)
-            remainder = re.sub(r'/(\d+)G', r' \1G', remainder)
+            remainder = _expand_sizes(remainder)
             # 再搜一次 CPU
             cpu_m = CPU_PATTERN.search(remainder)
             if cpu_m:
@@ -315,27 +234,14 @@ def _parse_single_record(text):
     if ram_m:
         result["ram"] = ram_m.group(1) + "G"
         remainder = remainder.replace(ram_m.group(0), "", 1)
-    else:
-        ram_m = re.search(r'\b(\d+)\s*G\b', remainder)
-        if ram_m:
-            result["ram"] = ram_m.group(1) + "G"
-            remainder = remainder.replace(ram_m.group(0), "", 1)
 
-    # ---- 5. 提取硬盘 (TG/TB 或 G/GB) ----
-    storage_m = re.search(r'\b(\d+)\s*[Tt][Bb]?\b', remainder)
-    if storage_m:
-        result["storage"] = storage_m.group(1) + "T"
-        remainder = remainder.replace(storage_m.group(0), "", 1)
-    else:
-        storage_m = re.search(r'\b(\d+)\s*[Tt]\b', remainder)
+    # ---- 5. 提取硬盘，优先 T/TB，再取剩余的 G/GB ----
+    for unit, pattern in (("T", r'\b(\d+)\s*[Tt][Bb]?\b'), ("G", r'\b(\d+)\s*[Gg][Bb]?\b')):
+        storage_m = re.search(pattern, remainder)
         if storage_m:
-            result["storage"] = storage_m.group(1) + "T"
+            result["storage"] = storage_m.group(1) + unit
             remainder = remainder.replace(storage_m.group(0), "", 1)
-        else:
-            storage_m = re.search(r'\b(\d+)\s*[Gg][Bb]?\b', remainder)
-            if storage_m:
-                result["storage"] = storage_m.group(1) + "G"
-                remainder = remainder.replace(storage_m.group(0), "", 1)
+            break
 
     # ---- 6. 提取显卡 ----
     gpu_m = re.search(r'(\d+)\s*([45]0\d{1,2})', remainder)
@@ -375,15 +281,6 @@ def _parse_single_record(text):
 def preview_parse(filepath):
     """预览解析结果，返回表格数据用于展示"""
     products = parse_word_pricelist(filepath)
-    rows = []
-    for p in products:
-        rows.append([
-            p.get("series", ""),
-            p.get("cpu", ""),
-            p.get("ram", ""),
-            p.get("storage", ""),
-            p.get("gpu", ""),
-            p.get("screen", ""),
-            p.get("note", ""),
-        ])
+    fields = ("series", "cpu", "ram", "storage", "gpu", "screen", "note")
+    rows = [[product.get(field, "") for field in fields] for product in products]
     return rows, products
