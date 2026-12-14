@@ -125,32 +125,34 @@ def list_batches(product_id: int, db_path=None) -> list[dict]:
         ]
 
 
-def list_customers(keyword: str = "", db_path=None) -> list[dict]:
+_CUSTOMERS = "SELECT id,name,wechat,qq,phone,note,default_tax_rate FROM customers"
+_SUPPLIERS = "SELECT id,name,wechat,qq,phone,note FROM suppliers"
+
+
+def _list_contacts(select: str, keyword: str, db_path) -> list[dict]:
     with closing(connect(db_path, read_only=True)) as conn:
-        params: list[object] = []
-        where = "deleted_at IS NULL"
+        sql = select + " WHERE deleted_at IS NULL"
+        params = []
         if keyword:
             register_match(conn)
-            where += " AND matches_text(?,name,wechat,qq,phone,note,id)"
+            sql += " AND matches_text(?,name,wechat,qq,phone,note,id)"
             params.append(keyword)
-        return [
-            dict(row)
-            for row in conn.execute(
-                "SELECT id,name,wechat,qq,phone,note,default_tax_rate "
-                f"FROM customers WHERE {where} ORDER BY name",
-                params,
-            ).fetchall()
-        ]
+        rows = conn.execute(sql + " ORDER BY name", params).fetchall()
+        return [dict(row) for row in rows]
+
+
+def _get_contact(select: str, party_id: int, db_path) -> dict | None:
+    with closing(connect(db_path, read_only=True)) as conn:
+        row = conn.execute(select + " WHERE id=? AND deleted_at IS NULL", (party_id,)).fetchone()
+        return dict(row) if row else None
+
+
+def list_customers(keyword: str = "", db_path=None) -> list[dict]:
+    return _list_contacts(_CUSTOMERS, keyword, db_path)
 
 
 def get_customer(customer_id: int, db_path=None) -> dict | None:
-    with closing(connect(db_path, read_only=True)) as conn:
-        row = conn.execute(
-            "SELECT id,name,wechat,qq,phone,note,default_tax_rate "
-            "FROM customers WHERE id=? AND deleted_at IS NULL",
-            (customer_id,),
-        ).fetchone()
-        return dict(row) if row else None
+    return _get_contact(_CUSTOMERS, customer_id, db_path)
 
 
 def get_customer_reference_counts(customer_id: int, db_path=None) -> dict[str, int]:
@@ -168,31 +170,11 @@ def get_customer_reference_counts(customer_id: int, db_path=None) -> dict[str, i
 
 
 def list_suppliers(keyword: str = "", db_path=None) -> list[dict]:
-    with closing(connect(db_path, read_only=True)) as conn:
-        params: list[object] = []
-        where = "deleted_at IS NULL"
-        if keyword:
-            register_match(conn)
-            where += " AND matches_text(?,name,wechat,qq,phone,note,id)"
-            params.append(keyword)
-        return [
-            dict(row)
-            for row in conn.execute(
-                "SELECT id,name,wechat,qq,phone,note "
-                f"FROM suppliers WHERE {where} ORDER BY name",
-                params,
-            ).fetchall()
-        ]
+    return _list_contacts(_SUPPLIERS, keyword, db_path)
 
 
 def get_supplier(supplier_id: int, db_path=None) -> dict | None:
-    with closing(connect(db_path, read_only=True)) as conn:
-        row = conn.execute(
-            "SELECT id,name,wechat,qq,phone,note "
-            "FROM suppliers WHERE id=? AND deleted_at IS NULL",
-            (supplier_id,),
-        ).fetchone()
-        return dict(row) if row else None
+    return _get_contact(_SUPPLIERS, supplier_id, db_path)
 
 
 def get_supplier_purchase_history(supplier_id: int, db_path=None) -> list[dict]:
