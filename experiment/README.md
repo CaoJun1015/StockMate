@@ -1,5 +1,7 @@
 # StockMate 首轮实验报告
 
+最新进展见[第三轮实验报告](round3/README.md)和[报价税率、旧库迁移与图片导出反例](round3/findings.md)。
+
 后续见[第二轮实验报告](round2/README.md)、[H15–H22 分项证据](round2/history.md)和[外部接口清单](round2/interfaces.md)。以下保留首轮验收结果。
 
 2026-12-14 · 实验分支 `experiment/stockmate` · [实验 PRD](../docs/prd/StockMate代码减半与行为验证实验PRD.md) · [安全边界](../docs/StockMate开发与数据安全边界.md)

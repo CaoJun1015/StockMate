@@ -1,0 +1,149 @@
+{
+  "baseline": "79c8ea413a69b445aeda4db436fbde5d731f9672",
+  "second": "a098d3a40133eef3168bdb1df572df69e36b0cbb",
+  "candidate": "da47ecdf5982b5b1be46054fe95ec7ff8305426c",
+  "runner": "1c8dbdf9e2e4926844af4918a5959753739dee4d",
+  "results": [
+    {
+      "action": "word",
+      "seed": 19009,
+      "count": 377,
+      "sha256": "b9172ec61d233aa5b5ff7584241dd6e2ddf240a1f7cef875ac0450d7686c5754",
+      "passed": true
+    },
+    {
+      "action": "word",
+      "seed": 314159,
+      "count": 377,
+      "sha256": "d4a338f995d36932dd9d4f3ddae095bdd12d4089c4daa5b85c6ba9b484166746",
+      "passed": true
+    },
+    {
+      "action": "png",
+      "seed": 19009,
+      "count": 11,
+      "sha256": "08c858d3ed9fc059adc3c777a4074d346ed9279b603d5bb313c7be653c243136",
+      "passed": true
+    },
+    {
+      "action": "dpi",
+      "seed": 100,
+      "count": 12,
+      "sha256": "d9916998e0429f95dfd55f8f9f36d7ebbf84f96f16bf90b68a27d89fd59834aa",
+      "passed": true
+    },
+    {
+      "action": "dpi",
+      "seed": 125,
+      "count": 12,
+      "sha256": "fcd3cdc2410f3c36c6fce3995c1f728ad60f75b400bc1b2ff35eef9fea429a16",
+      "passed": true
+    },
+    {
+      "action": "dpi",
+      "seed": 150,
+      "count": 12,
+      "sha256": "429a859cfff1f2a4171302bf39c3cf60ad0fc70b14531273e930707e9b88f9be",
+      "passed": true
+    },
+    {
+      "action": "dpi",
+      "seed": 200,
+      "count": 12,
+      "sha256": "4e92ceea283b46b70fa711a60fbf3485fe7a36f9aa9b820ae4b59a691889e6f9",
+      "passed": true
+    },
+    {
+      "action": "suite",
+      "seed": 19009,
+      "count": 231,
+      "sha256": "0838ad121aecf365d9522abdca15d2bcd0d99da2eb15998e680f3c28612c63c2",
+      "passed": true
+    },
+    {
+      "action": "evidence",
+      "seed": 19009,
+      "count": 47,
+      "sha256": "736a4bd0b66739c0b0928ad0908a6b36d8f511731472f51a80227ea3c4b507c6",
+      "passed": true
+    },
+    {
+      "action": "refund",
+      "seed": 19009,
+      "count": 631,
+      "sha256": "f6fc0e84e3992a56cc309cb6ece57c3a3eac25a8a98d22e8f9964c296911355f",
+      "passed": true
+    },
+    {
+      "action": "refund",
+      "seed": 314159,
+      "count": 631,
+      "sha256": "7f8962e8a94cef4df1caa792377ebdbaeb4319615488cc073be5ce5cacfd72cd",
+      "passed": true
+    },
+    {
+      "action": "properties",
+      "seed": 19009,
+      "count": 59,
+      "sha256": "1b08dc75dc18de6f71c78b77b9479f81a16ef629feb0c02336db43a2b2173e7f",
+      "passed": true
+    },
+    {
+      "action": "properties",
+      "seed": 314159,
+      "count": 66,
+      "sha256": "a0a2149554710e078c62ac033e414c4f80dc88e70650b532e8a485c72f9f2b72",
+      "passed": true
+    },
+    {
+      "action": "browse",
+      "seed": 19009,
+      "count": 154,
+      "sha256": "fa9d91c7ba4270bad17bbf9d24615c4af0ba6b1cd6ef288f0df82d3742d7184d",
+      "passed": true
+    },
+    {
+      "action": "browse",
+      "seed": 314159,
+      "count": 154,
+      "sha256": "1cd09d589667c07f26189ddb45bbadec1d30d9117b1f885121283a45d3c1a6e5",
+      "passed": true
+    },
+    {
+      "action": "parties",
+      "seed": 19009,
+      "count": 74,
+      "sha256": "b21116baccfb2d4410102029b8d35c0737b2692d2a8bd860874c3d225873d638",
+      "passed": true
+    },
+    {
+      "action": "parties",
+      "seed": 314159,
+      "count": 74,
+      "sha256": "9326633825bc27b6ab243fd03d337fabca5fa4453d1cb3019a056bfb7790230d",
+      "passed": true
+    },
+    {
+      "action": "advance",
+      "seed": 314159,
+      "count": null,
+      "sha256": null,
+      "passed": true
+    },
+    {
+      "action": "age",
+      "seed": 314159,
+      "count": null,
+      "sha256": null,
+      "passed": true
+    },
+    {
+      "action": "challenge",
+      "seed": 314159,
+      "count": null,
+      "sha256": null,
+      "passed": true
+    }
+  ],
+  "steps": 2703
+}
