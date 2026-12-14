@@ -53,6 +53,7 @@ def review(candidate):
     refs = [BASE, FIRST, git("rev-parse", "--verify", "--end-of-options", candidate+"^{commit}")]
     if len(set(refs)) != 3 or git("diff","--name-only",FIRST,refs[2],"--","src","run.py","tests") != "src/models/queries.py":
         raise ValueError("Unexpected candidate scope")
+    (REPO/"test-output").mkdir(exist_ok=True)
     root = Path(tempfile.mkdtemp(dir=REPO/"test-output", prefix="round2-"))
     print(root, flush=True)
     dirs = [root/r[:12] for r in refs]

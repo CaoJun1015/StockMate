@@ -4,7 +4,18 @@
 
 [47 行原始观测](evidence.jsonl)每行依次为项目、输入、旧观测、修复后观测、运行版本观测。空列表示未调用该版本，H19.id 旧值是实际返回的 None。金额单位为分，H19 按当时的旧金额单位。复跑用 `.venv311/Scripts/python.exe -B experiment/run.py evidence --ref 11cdf50`，新版换成固定候选提交。失败时保留输出目录及已完成的行。
 
-**证据强度**　[回放器](../evidence.py)在受保护的现代检出中只读取历史提交的指定 Python 源码，抽取原函数或原收款循环。共用现代依赖，模型和替身见下表。前后实测记为“函数对照”，不冒充整版应用回放。只接受精确的旧结果与新结果，无法导入、SQL 异常或无关失败都会阻断。A/M 的首轮计数不自动增加。现版已移除的行为只作历史记录。
+**证据强度**　[函数回放器](../evidence.py)在受保护的现代检出中只读取历史提交的指定 Python 源码，抽取原函数或原收款循环。共用现代依赖，模型和替身见下表。只接受精确的旧结果与新结果，无法导入、非预期 SQL 异常或无关失败都会阻断。现版已移除的行为只作历史记录。
+
+**另有 6 项 A 级复现**　[逐版本回放器](../replay.py)在独立目录加载每个提交自己的服务、迁移和查询实现，见[逐版本记录](native.jsonl)，按完整提交、编号、输入、实际结果排列。运行 `.venv311/Scripts/python.exe -B experiment/replay.py`。六项合计 13 组输入，在修复前、修复后、原始基线及两版候选检查。H18 修复提交就是原始基线，两行输入各只执行一次。共 63 行，另有 H20.finance 六行单版本检查。首轮编号与历史计数保持原样。
+
+|A 级子项|独立检出的额外证据|
+|---|---|
+|H15.balance|在可空无默认值的合成旧表上实际创建客户及采购，断言批次关联的新供应商和新客户余额均为整数 0|
+|H16.margin|真实创建两批不同成本的货，跨批出库后按日期搜索、写入和重读 Excel，三组成本差与下表一致|
+|H17.late|各版本迁移生成独立空库，分别模拟程序旁与环境目录晚到。只替换路径、冻结标志、诊断和取消交互，复核主文件字节|
+|H18.serial|分别经该版入库服务构造同码记录，先查歧义再逐机型核对批次|
+|H22.backup|实际创建缺失余额的旧供应商、入库及付款，备份创建时注入两种 OSError。新版本保留异常来源且不声称已有安全备份，两侧完整导出不变|
+|H22.stale|一条报价 2 分收款 1 分，在一次性库制造单个报价缓存差异。实际试算后或生成备份后新增另一客户。旧版本仍提交，新版本两处都拒绝且导出保持插入客户后的状态|
 
 |编号及边界|版本及入口|触发、判定与限制|
 |---|---|---|
@@ -23,10 +34,10 @@
 |H19.partial D01|8abbab8 → 3bbd372，database._update_quote_payment_status|已报价无 SN，收到一半时旧回待确认，新保留已报价。H19 五项均为历史函数对照，现版服务不可据此恢复旧状态机|
 |H20.dll B12 B13|2a61a50 → ca4e3e7、a560d56 → 31e39bc，build.spec|静态可见 PATH 限定 Qt BinariesPath、Python 和 Windows。当前保留该限制。两条分支同类措施，不重复计数。未启动打包程序或验证加载路径|
 |H20.filters B12|dab36fb → 91ef664、59b17c3 → a29cd88，scripts/validate_packaged_startup.py|检查可执行路径对应 PID 差集表达式，用替身验证历史目录清理排除已有目录及外部目录。差集不能证明新增目录归属。8db27fb 后已换方案，现版 require_isolation。无真实进程或目录清理，不计运行验收|
-|H20.finance B08 D02|31e39bc，finance_queries.list_operating_entries 和 simple_finance_repository|该支线引入 business_cash_only、exclude_opening、自动期初及 --smoke-test。8062848 合并结果未保留该仓储，当前也无两个筛选参数与旧命令。未确认独立缺陷，保留历史兼容待核|
+|H20.finance B08 D02|31e39bc，finance_queries.list_operating_entries 和 simple_finance_repository|该支线引入 business_cash_only、exclude_opening、自动期初及 --smoke-test。实测已启用账户 12345 分，付款 1 或 500 分后两次重初始化，现金、预付与单笔业务流水不变，对账通过。8062848 合并结果未保留该仓储，当前也无两个筛选参数与旧命令。仅历史兼容样本，未确认独立缺陷|
 |H21.style F14|a59b9a6 → 9852110，main.APP_STYLE|旧有 QPushButton.blue 等选择器，后改用 #primaryBtn 和 setObjectName 等配对。当前样式见 ui/style.py。静态线索，未证明具体视觉故障|
 |H21.tax F15|28ab18d → b6fd36f，ui/quote_panel.py|b6fd36f 已有可编辑税率与独立布局行，该文件到 b4f78eb 无变化。现版带 APP_STYLE 的 Qt 离屏宽 640、960、1280，可填 6.5%，四控件在面板内且互不相交。没有旧遮挡反例，DPI 与实机待核|
 |H22.backup B04 B10|75bb69b → da08ec4，HistoricalRepairService.apply_missing_supplier_balances|模拟磁盘满及拒绝访问，旧抛 OSError，新抛 DatabaseRestoreError 含原因且无已验证备份。历史函数对照，现版已改委托，另核 MigrationReconcileRestoreTests 的失败与哈希检查|
-|H22.stale B04 B07 B10|9b5241e → 15db413，HistoricalRepairService.apply|旧代码逐项查缓存，新版比较备份和事务快照摘要。在 SelfRepairTests 的一次性损坏样本中，预览后或备份后新增客户，现版均拒绝，完整导出只含预期新建操作。旧版仅静态，未计前后复现|
+|H22.stale B04 B07 B10|9b5241e → 15db413，HistoricalRepairService.apply|旧代码逐项查缓存，新版比较备份和事务快照摘要。除上述独立检出外，还在 SelfRepairTests 的多处异常样本中实测，预览后或备份后新增客户，现版均拒绝，完整导出只含预期新建操作|
 
-后续仍需检查旧 CRUD 其他入口、H20 分发隔离环境、H21 多 DPI 和 H22 旧预览实现。保留跨页静态数据、完整 schema 4、修复失败、提交后复核等原有 231 项测试。G2 分母仍未确定。
+后续仍需检查旧 CRUD 其他入口、H20 分发隔离环境、H21 多 DPI 和其他旧库差异。保留跨页静态数据、完整 schema 4、修复失败、提交后复核等原有 231 项测试。G2 分母仍未确定。
