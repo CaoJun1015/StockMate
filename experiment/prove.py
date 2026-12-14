@@ -32,6 +32,28 @@ def run():
           paid - (a-bound) - (refunded+cash) >= 0)
     prove("I06 inventory step", [units >= 0, 0 < take, take <= units],
           z.And(units-take >= 0, (units-take)+take == units))
+    # One request, serialized by a write transaction. A rollback publishes neither
+    # the request nor a posting. Interleaving and lock acquisition are not axioms of SQLite here.
+    saved, commit = z.Bools("saved commit")
+    postings = z.Int("postings")
+    accepted = z.And(z.Not(saved), commit)
+    following = z.Or(saved, accepted)
+    count = postings + z.If(accepted, 1, 0)
+    consistent = postings == z.If(saved, 1, 0)
+    prove("I07 request base", [z.Not(saved), postings == 0], consistent)
+    prove("I07 serialized request step", [consistent],
+          z.And(count == z.If(following, 1, 0), count <= 1))
+    retry_count = count + z.If(following, 0, 1)
+    prove("I08 successful retry converges after either outcome", [consistent, z.Not(saved)],
+          retry_count == 1)
+    # Countermodel for checking before acquiring a lock and never checking again.
+    seen1, seen2 = z.Bools("seen1 seen2")
+    unsafe = z.Solver()
+    unsafe.add(z.Not(saved), seen1 == saved, seen2 == saved,
+               z.If(seen1,0,1) + z.If(seen2,0,1) > 1)
+    if unsafe.check() != z.sat:
+        raise AssertionError("Expected stale-read countermodel")
+    print("H02 two unchecked pre-lock misses permit two postings in the abstract model")
     s = z.Optimize()
     s.add(*amounts, n > 0, sale != purchase)
     for x in (n, a, r):

@@ -19,24 +19,24 @@
 
 ## 可回放缺陷和缺口
 
-编号跟踪独立问题，行内并列的历史线索仍需拆分。A 表示修复前后的同一属性已实测。B 表示已执行属性但缺少修复前或变异验证。C 表示固定回归、静态证据或仍待重建。仅 A 和经故障注入确认的真实历史缺陷可计入 G2。H-01 是反驳假设，不能算一项已修复 Bug。
+编号跟踪独立问题，行内并列的历史线索仍需拆分。A 表示修复前后的同一属性已实测。M 表示在基线和候选的隔离进程中均能识别针对性故障注入。B 表示已执行属性但缺少修复前或变异验证。C 表示固定回归、静态证据或仍待重建。仅 A 和经故障注入确认的真实历史缺陷可计入 G2。H-01 是反驳假设，不能算一项已修复 Bug。
 
 | ID | 修复线索 | 输入、预期与证据 |
 |---|---|---|
 | H01 · A | a708607 → b5f054d | age，10 月 1 日报价、20 日出库，出库当天阈值 1 天。修复前误报逾期 19 天，修复后不提醒。4 个阈值各 5 个日期检查，使用实际出库日 |
 | H02 · A | 3c32fd7 → ab72056 | advance，销售 1 分收 2 分。修复前客户列表 0 行，修复后 1 行且净额 −1 分。额外 10 组正整数价格与余款 |
-| H03 · B | d82c029 | properties.history，选择旧 ID 后编辑名称，新批次与应付归新供应商，重名未确认则拒绝且无写入 |
+| H03 · M | d82c029 | properties.history，选择旧 ID 后编辑名称，新批次与应付归新供应商，重名未确认则拒绝且无写入 |
 | H04 · B | 8abbab8、3bbd372 | properties.history，出库不破坏原 SN。旧版取消出库补库存语义已变化，当前以 D01 为准 |
-| H05 · B | dbac804 REV-001 | properties.history，全部现金退还后再出库不能再次消耗原付款 |
-| H06 · B | dbac804 REV-002 | properties.sequence 和 refund.partial，退货后净额与已收、全退状态一致 |
-| H07 · B | dbac804 REV-003 | properties.history，冲销已收款恢复已出库 |
-| H08 · B | dbac804 REV-004 | browse，排序后刷新仍选中原 ID，六列值对应同一主体 |
-| H09 · B | 2a61a50、dbac804 REV-005 | properties.history，合法回库再售。重复退货与重复 SN 另有固定回归 |
-| H10 · B | dbac804 REV-006 | properties.transitions，3 个前期状态与 7 个目标逐对校验，拒绝路径无写入 |
-| H11 · C | dbac804 REV-007 | 实际成交利润，QuoteAndBackupTests，待生成跨月成本序列 |
-| H12 · C | dbac804 REV-008 | 对账漏检，现有异常样例，待逐类注入并验证检测器 |
-| H13 · B | 0177a7e | properties.sequence、refund.check，重放与冲突、独立采购退货冲突 |
-| H14 · B | 3c32fd7 | refund.missing_source、refund.check，退款缺来源整笔回滚，提交后逐笔关联同主体 |
+| H05 · M | dbac804 REV-001 | properties.history，全部现金退还后再出库不能再次消耗原付款 |
+| H06 · M | dbac804 REV-002 | properties.sequence 和 refund.partial，退货后净额与已收、全退状态一致 |
+| H07 · M | dbac804 REV-003 | properties.history，冲销已收款恢复已出库 |
+| H08 · M | dbac804 REV-004 | browse，排序后刷新仍选中原 ID，六列值对应同一主体 |
+| H09 · M | 2a61a50、dbac804 REV-005 | challenge.sn_reuse，已售同机型 SN 未回库时拒绝重复出库，实际回库后允许再售 |
+| H10 · M | dbac804 REV-006 | properties.transitions，3 个前期状态与 7 个目标逐对校验，拒绝路径无写入 |
+| H11 · M | dbac804 REV-007 | challenge.profit，回库冲回原成本，不回库保留成本。跨月另有固定回归 |
+| H12 · M | dbac804 REV-008 | challenge.missing_refund_detection，漏写退款来源须报 REFUND_SOURCE。其余漏检类型待核 |
+| H13 · M | 0177a7e | properties.sequence、refund.check，重放与冲突、独立采购退货冲突 |
+| H14 · M | 3c32fd7 | refund.missing_source、refund.check，退款缺来源整笔回滚，提交后逐笔关联同主体 |
 | H15 · C | 09473d0、75bb69b | 分别是历史分值回填与启动空余额，待构造逐版本样本 |
 | H16 · C | b5f054d | 一致备份、报价毛利、跨页导出分别有固定回归 |
 | H17 · C | 20076d6、342e2c5 | 历史成本异常与稍后出现的旧库，Schema4TrialTests |
