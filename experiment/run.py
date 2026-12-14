@@ -43,6 +43,10 @@ def launch(action, ref, seed):
         raise RuntimeError("Checkout mismatch")
     env = dict(os.environ, PYTHONPATH="", PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1",
                QT_QPA_PLATFORM="offscreen", STOCKMATE_RUN=str(run))
+    if action == "dpi":
+        if seed not in (100, 125, 150, 200):
+            raise ValueError("Use --seed 100, 125, 150 or 200 for the Qt scale percentage")
+        env["QT_SCALE_FACTOR"] = str(seed / 100)
     for key in PATHS:
         path = run / key
         path.mkdir()
@@ -131,7 +135,7 @@ def suite(work):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["suite", "refund", "mutant", "properties", "browse", "advance", "age", "challenge", "evidence", "parties", "replay"])
+    parser.add_argument("action", choices=["suite", "refund", "mutant", "properties", "browse", "advance", "age", "challenge", "evidence", "parties", "replay", "word", "png", "dpi"])
     parser.add_argument("--ref", default=TAG)
     parser.add_argument("--seed", type=int, default=19009)
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
@@ -166,6 +170,9 @@ if __name__ == "__main__":
         elif args.action == "replay":
             import replay
             replay.run(work, git("rev-parse", "HEAD", cwd=Path.cwd()))
+        elif args.action in ("word", "png", "dpi"):
+            import formats
+            formats.run(work, args.action, args.seed, git("rev-parse", "HEAD", cwd=Path.cwd()))
         else:
             import browse
             browse.run(work, args.seed)
