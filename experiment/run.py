@@ -131,7 +131,7 @@ def suite(work):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=["suite", "refund", "mutant", "properties", "browse"])
+    parser.add_argument("action", choices=["suite", "refund", "mutant", "properties", "browse", "advance", "age"])
     parser.add_argument("--ref", default=TAG)
     parser.add_argument("--seed", type=int, default=19009)
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
@@ -148,6 +148,12 @@ if __name__ == "__main__":
         elif args.action == "properties":
             import properties
             properties.run(work, args.seed)
+        elif args.action == "advance":
+            import advance
+            advance.run(args.seed)
+        elif args.action == "age":
+            import age
+            age.run(work)
         else:
             import browse
             browse.run(work, args.seed)
