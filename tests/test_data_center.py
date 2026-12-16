@@ -1,5 +1,6 @@
 """Data center and restore safety. All databases live in disposable directories."""
 from contextlib import closing
+import gc
 import os
 from pathlib import Path
 import sqlite3
@@ -133,6 +134,9 @@ class DataCenterTests(unittest.TestCase):
         self.assertTrue(safe.path.exists())
         self.assertFalse(success.path.exists())
         self.assertEqual(len(backup_history(self.db)), 31)
+        # Reclaim dialogs left in reference cycles by earlier tests on the GUI
+        # thread, before the history worker can trigger cyclic collection.
+        gc.collect()
         center = DataCenter(None, self.db, status=status)
         self.addCleanup(center.close)
         center.tabs.setCurrentWidget(center.timeline)
