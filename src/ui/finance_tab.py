@@ -127,13 +127,15 @@ class FinanceTab(QWidget):
         self.dashboard_to = QDateEdit(QDate.currentDate())
         self.dashboard_to.setCalendarPopup(True)
         refresh = QPushButton("刷新")
-        refresh.clicked.connect(self.refresh)
+        refresh.clicked.connect(self._dashboard_range)
         export = QPushButton("导出财务 Excel")
         export.clicked.connect(self._export_excel)
         filters.addWidget(QLabel("期间："))
         filters.addWidget(self.dashboard_from)
         filters.addWidget(QLabel("至"))
         filters.addWidget(self.dashboard_to)
+        from src.ui.tables import dates
+        dates(filters, self.dashboard_from, self.dashboard_to, self._dashboard_range)
         filters.addWidget(refresh)
         filters.addWidget(export)
         filters.addStretch()
@@ -195,7 +197,19 @@ class FinanceTab(QWidget):
             ["ID", "日期", "类型", "对象", "资金变化", "状态", "备注"]
         )
         self.daily_table.setColumnHidden(0, True)
-        self.daily_table.doubleClicked.connect(self._show_entry_detail)
+        self.daily_from = QDateEdit(self.dashboard_from.date())
+        self.daily_to = QDateEdit(self.dashboard_to.date())
+        daily_filters = QHBoxLayout()
+        from src.ui.tables import dates
+        for field in (self.daily_from, self.daily_to):
+            field.setCalendarPopup(True)
+            daily_filters.addWidget(field)
+        dates(daily_filters, self.daily_from, self.daily_to, self._refresh_daily)
+        self.daily_from.dateChanged.connect(self._refresh_daily)
+        self.daily_to.dateChanged.connect(self._refresh_daily)
+        daily_filters.addStretch()
+        layout.addLayout(daily_filters)
+
         layout.addWidget(self.daily_table)
         self.section_tabs.addTab(page, "日常收支")
 
@@ -264,6 +278,8 @@ class FinanceTab(QWidget):
         filters.addWidget(self.profit_from)
         filters.addWidget(QLabel("至"))
         filters.addWidget(self.profit_to)
+        from src.ui.tables import dates
+        dates(filters, self.profit_from, self.profit_to, self._refresh_profit)
         filters.addWidget(QLabel("分组："))
         filters.addWidget(self.profit_group)
         filters.addWidget(query)
@@ -299,6 +315,7 @@ class FinanceTab(QWidget):
         self.audit_entity_id = QLineEdit()
         self.audit_entity_id.setPlaceholderText("业务实体 ID")
         self.audit_keyword = QLineEdit()
+        self.audit_keyword.returnPressed.connect(self._refresh_audit)
         self.audit_keyword.setPlaceholderText("客户、供应商、备注或原因")
         query = QPushButton("查询")
         query.clicked.connect(self._refresh_audit)
@@ -309,6 +326,8 @@ class FinanceTab(QWidget):
         filters.addWidget(self.audit_from)
         filters.addWidget(QLabel("至"))
         filters.addWidget(self.audit_to)
+        from src.ui.tables import dates
+        dates(filters, self.audit_from, self.audit_to, self._refresh_audit)
         filters.addWidget(self.audit_event)
         filters.addWidget(self.audit_status)
         filters.addWidget(self.audit_entity_id)
@@ -321,7 +340,7 @@ class FinanceTab(QWidget):
             ["ID", "日期", "业务环节", "来源", "关联对象", "总额", "状态", "原因/备注"]
         )
         self.audit_table.setColumnHidden(0, True)
-        self.audit_table.doubleClicked.connect(self._show_entry_detail)
+
         layout.addWidget(self.audit_table)
         layout.addWidget(QLabel("双击记录查看平衡分录、业务来源及关联对象。"))
         self.section_tabs.addTab(page, "流水审计")
@@ -344,6 +363,13 @@ class FinanceTab(QWidget):
         self._refresh_counterparties()
         self._refresh_profit()
         self._refresh_audit()
+
+    def _dashboard_range(self):
+        from PyQt6.QtCore import QSignalBlocker
+        with QSignalBlocker(self.daily_from), QSignalBlocker(self.daily_to):
+            self.daily_from.setDate(self.dashboard_from.date())
+            self.daily_to.setDate(self.dashboard_to.date())
+        self.refresh()
 
     def _refresh_dashboard(self):
         data = get_finance_dashboard(
@@ -376,9 +402,9 @@ class FinanceTab(QWidget):
                 )
 
     def _refresh_daily(self):
-        rows = list_operating_entries(
-            date_from=self.dashboard_from.date().toString("yyyy-MM-dd"),
-            date_to=self.dashboard_to.date().toString("yyyy-MM-dd"),
+        rows = list_operating_entries(limit=None,
+            date_from=self.daily_from.date().toString("yyyy-MM-dd"),
+            date_to=self.daily_to.date().toString("yyyy-MM-dd"),
             db_path=self.db_path,
         )
         self._fill_entry_table(self.daily_table, rows, audit=False)
@@ -455,7 +481,7 @@ class FinanceTab(QWidget):
         )
 
     def _refresh_audit(self):
-        rows = list_operating_entries(
+        rows = list_operating_entries(limit=None,
             date_from=self.audit_from.date().toString("yyyy-MM-dd"),
             date_to=self.audit_to.date().toString("yyyy-MM-dd"),
             event_type=self.audit_event.currentData(),
@@ -669,8 +695,9 @@ class FinanceTab(QWidget):
             return None
         return int(table.item(row, 0).text())
 
-    def _show_entry_detail(self, *_):
-        table = self.sender()
+    def _show_entry_detail(self, table=None):
+        if table is None:
+            table = self.sender()
         row = table.currentRow()
         if row < 0:
             return

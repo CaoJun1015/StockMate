@@ -153,6 +153,7 @@ class Schema4TrialTests(unittest.TestCase):
         before = file_sha256(self.source)
         self.assertTrue(self.choose(QMessageBox.StandardButton.Yes))
         self.assertTrue(initialize_database(self.target)[0])
+        self._check_trial_window_shutdown()
         with closing(sqlite3.connect(self.target)) as trial, closing(sqlite3.connect(self.source)) as old:
             for table in ("quotes", "batches", "shipment_snapshots", "ledger_entries", "ledger_lines",
                           "sales_returns", "audit_events", "operation_logs"):
@@ -166,6 +167,18 @@ class Schema4TrialTests(unittest.TestCase):
         self.assertEqual(database_version_and_integrity(self.target), (SCHEMA_VERSION, "ok"))
         self.assertEqual(database_version_and_integrity(self.source), (4, "ok"))
         self.assertEqual(file_sha256(self.source), before)
+
+    def _check_trial_window_shutdown(self):
+        from PyQt6 import sip
+        from PyQt6.QtWidgets import QApplication
+        from src.main import MainWindow, _event_loop
+
+        app = QApplication.instance() or QApplication([])
+        window = MainWindow()
+        window.show()
+        with patch.object(app, "exec", side_effect=lambda: 0 if window.close() else 1):
+            self.assertEqual(_event_loop(app, window), 0)
+        self.assertTrue(sip.isdeleted(window))
 
     def test_cancel_and_reconciliation_failure(self):
         self.assertFalse(self.choose(QMessageBox.StandardButton.No))

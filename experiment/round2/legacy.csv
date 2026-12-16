@@ -1,0 +1,64 @@
+doc_line,path,symbol,documented,status,matches
+31,src/models/database.py,init_db,(),absent,
+39,src/models/database.py,get_connection,(),absent,
+47,src/models/database.py,backup_database,(),absent,
+59,src/models/database.py,add_product,"(series, cpu, ram, storage, gpu, screen, note)",absent,
+88,src/models/database.py,update_product,"(pid, series, cpu, ram, storage, gpu, screen, note)",other_name_match,src/models/repositories.py.update_product
+97,src/models/database.py,delete_product,(pid),absent,
+106,src/models/database.py,search_products,(keyword),absent,
+117,src/models/database.py,get_all_products,(),absent,
+128,src/models/database.py,add_batch,"(product_id, purchase_price, quantity, remaining, date_str, remark, supplier_id, sn_list)",absent,
+148,src/models/database.py,get_batches,(product_id),absent,
+159,src/models/database.py,update_batch_remaining,"(batch_id, new_remaining)",absent,
+168,src/models/database.py,deduct_batch_remaining,"(batch_id, quantity)",absent,
+179,src/models/database.py,get_total_remaining,(product_id),absent,
+188,src/models/database.py,delete_batch,(batch_id),other_name_match,src/services/inventory_service.py.InventoryService.delete_batch
+199,src/models/database.py,add_customer,"(name, wechat, qq, phone, note)",absent,
+214,src/models/database.py,search_customers,(keyword),absent,
+223,src/models/database.py,get_all_customers,(),absent,
+232,src/models/database.py,delete_customer_cascade,(customer_id),absent,
+244,src/models/database.py,add_supplier,"(name, wechat, qq, phone, note)",absent,
+255,src/models/database.py,search_suppliers,(keyword),absent,
+260,src/models/database.py,get_all_suppliers,(),absent,
+265,src/models/database.py,delete_supplier_cascade,(supplier_id),absent,
+277,src/models/database.py,add_quote,"(batch_id, customer_id, quote_price, quote_quantity, quote_date, remark, paid, status, received_amount, sn_list)",absent,
+294,src/models/database.py,update_quote,"(quote_id, batch_id, customer_id, quote_price, quote_quantity, quote_date, remark, paid, sn_list)",other_name_match,src/models/repositories.py.update_quote src/services/order_service.py.OrderService.update_quote
+299,src/models/database.py,delete_quote,(quote_id),other_name_match,src/services/order_service.py.OrderService.delete_quote
+304,src/models/database.py,get_quote_by_id,(quote_id),absent,
+314,src/models/database.py,search_quotes,"(keyword, date_from, date_to, customer_id)",other_name_match,src/models/queries.py.search_quotes
+330,src/models/database.py,update_quote_status,"(quote_id, new_status)",absent,
+346,src/models/database.py,add_payment,"(quote_id, customer_id, supplier_id, pay_type, amount, pay_date, method, remark)",absent,
+372,src/models/database.py,get_payments,"(quote_id, customer_id, supplier_id)",absent,
+381,src/models/database.py,get_customer_balance,(customer_id),absent,
+391,src/models/database.py,get_supplier_payable,(supplier_id),absent,
+401,src/models/database.py,get_customer_statement,"(customer_id, date_from, date_to)",other_name_match,src/models/queries.py.get_customer_statement
+412,src/models/database.py,get_customer_stats,(customer_id),other_name_match,src/models/queries.py.get_customer_stats
+422,src/models/database.py,get_customer_quotes,(customer_id),absent,
+435,src/utils/json_export.py,export_all_to_json,"(db_module, output_path)",same_path,src/utils/json_export.py.export_all_to_json
+454,src/utils/json_export.py,import_from_json,"(json_path, db_module)",same_path,src/utils/json_export.py.import_from_json
+471,src/utils/json_export.py,validate_json_file,(json_path),same_path,src/utils/json_export.py.validate_json_file
+486,src/utils/excel_export.py,export_quotes_to_excel,"(quotes, output_path)",same_path,src/utils/excel_export.py.export_quotes_to_excel
+510,src/utils/word_parser.py,parse_word_pricelist,(filepath),same_path,src/utils/word_parser.py.parse_word_pricelist
+528,src/utils/word_parser.py,preview_parse,(filepath),same_path,src/utils/word_parser.py.preview_parse
+547,src/utils/image_gen.py,generate_quote_image,"(products, output_path, rows_per_page)",same_path,src/utils/image_gen.py.generate_quote_image
+561,src/utils/image_gen.py,generate_single_quote_card,"(series, cpu, ram, storage, gpu, screen, note, customer_name, quote_price, output_path, quote_quantity, total_price)",same_path,src/utils/image_gen.py.generate_single_quote_card
+585,src/utils/follow_up.py,get_stale_quotes,(stale_days=3),same_path,src/utils/follow_up.py.get_stale_quotes
+602,src/utils/follow_up.py,format_reminder_text,(stale_quotes),same_path,src/utils/follow_up.py.format_reminder_text
+618,src/utils/monthly_report.py,get_monthly_report,"(year, month)",same_path,src/utils/monthly_report.py.get_monthly_report
+636,src/utils/monthly_report.py,format_report_text,(report),same_path,src/utils/monthly_report.py.format_report_text
+651,src/utils/price_diff.py,save_snapshot,"(products, import_date)",same_path,src/utils/price_diff.py.save_snapshot
+664,src/utils/price_diff.py,get_latest_snapshot,(before_date),same_path,src/utils/price_diff.py.get_latest_snapshot
+676,src/utils/price_diff.py,diff_snapshots,"(old_snapshot, new_items)",same_path,src/utils/price_diff.py.diff_snapshots
+690,src/utils/price_diff.py,get_all_snapshots,(),same_path,src/utils/price_diff.py.get_all_snapshots
+705,src/utils/quote_assist.py,get_quote_history,"(series, cpu, ram, storage, gpu)",same_path,src/utils/quote_assist.py.get_quote_history
+720,src/utils/quote_assist.py,get_customer_price_history,"(customer_name, series)",same_path,src/utils/quote_assist.py.get_customer_price_history
+731,src/utils/quote_assist.py,suggest_price,"(series, cpu, ram, storage, gpu, purchase_price, customer_name)",same_path,src/utils/quote_assist.py.suggest_price
+755,src/utils/remote_diagnose.py,DIAGNOSE_TREE,,same_path,src/utils/remote_diagnose.py.DIAGNOSE_TREE
+770,src/utils/remote_diagnose.py,search_diagnose,(keyword),same_path,src/utils/remote_diagnose.py.search_diagnose
+782,src/utils/remote_diagnose.py,get_all_diagnose_keys,(),same_path,src/utils/remote_diagnose.py.get_all_diagnose_keys
+794,src/utils/remote_diagnose.py,generate_diagnose_report,"(key, selected_options, custom_notes)",same_path,src/utils/remote_diagnose.py.generate_diagnose_report
+813,src/utils/shipment_flow.py,parse_sn_input,(raw_text),same_path,src/utils/shipment_flow.py.parse_sn_input
+825,src/utils/shipment_flow.py,validate_sn,(sn),same_path,src/utils/shipment_flow.py.validate_sn
+839,src/utils/shipment_flow.py,validate_sn_list,"(sn_list, expected_count)",same_path,src/utils/shipment_flow.py.validate_sn_list
+851,src/utils/shipment_flow.py,check_sn_duplicates,"(sn_list, existing_sn_text)",same_path,src/utils/shipment_flow.py.check_sn_duplicates
+863,src/utils/shipment_flow.py,generate_shipment_receipt,"(quote, sn_list, batch_info)",same_path,src/utils/shipment_flow.py.generate_shipment_receipt

@@ -4,6 +4,7 @@ import re
 from datetime import datetime
 
 from src.ui.document_submission import guarded_action
+from src.ui.controls import DraftDialog
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QFormLayout,
     QTableWidget, QTableWidgetItem, QPushButton, QLabel,
@@ -58,7 +59,7 @@ def _parse_tax_rate(combo):
 # ============================================================
 # 出库对话框
 # ============================================================
-class ShipmentDialog(QDialog):
+class ShipmentDialog(DraftDialog):
     def __init__(self, parent=None, quote=None, batches=None, *, db_path=None):
         super().__init__(parent)
         self.quote = quote
@@ -308,27 +309,29 @@ class SNLifecycleDialog(QDialog):
         self.event_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.event_table.horizontalHeader().setStretchLastSection(True)
         layout.addWidget(self.event_table)
+        from src.ui.tables import Browse
+        Browse(self.event_table,"sn-events")
         close = QPushButton("关闭")
         close.clicked.connect(self.accept)
         layout.addWidget(close)
 
     def _show_batch(self, batch_id: int):
-        row = get_batch_detail(batch_id, self.db_path)
-        if row:
-            QMessageBox.information(self, f"批次#{batch_id}",
-                                    f"机型：{row.get('series', '')} {row.get('cpu', '')}\n"
-                                    f"剩余：{row.get('remaining', '')}\nSN：{row.get('sn_list', '')}")
+        from src.ui.search import show_detail
+        show_detail(self, "批次", batch_id, self.db_path)
 
     def _show_quote(self, quote_id: int):
-        row = get_quote_detail(quote_id, self.db_path)
-        if row:
-            QMessageBox.information(self, f"订单#{quote_id}",
-                                    f"客户：{row.get('customer_name', '')}\n"
-                                    f"状态：{row.get('status', '')}\n"
-                                    f"数量：{row.get('quote_quantity', '')}")
+        from src.ui.search import show_detail
+        show_detail(self, "报价", quote_id, self.db_path)
 
     def _query(self):
         lifecycle = get_sn_lifecycle(self.sn_edit.text(), self.db_path)
+        if len(lifecycle["choices"]) > 1:
+            from PyQt6.QtWidgets import QInputDialog
+            options = {h.info:h.number for h in lifecycle["choices"]}
+            name, ok = QInputDialog.getItem(self,"选择机型","该 SN 对应多个机型",list(options),0,False)
+            if ok:
+                lifecycle = get_sn_lifecycle(self.sn_edit.text(), self.db_path, product_id=options[name])
+        self.event_table.setRowCount(0)
         evidence = "；".join(lifecycle["evidence"]) or "无冲突证据"
         self.status_label.setText(
             f"SN {lifecycle['sn'] or '—'}｜当前可确认状态：{lifecycle['status']}｜证据：{evidence}"
@@ -354,7 +357,7 @@ class SNLifecycleDialog(QDialog):
             else:
                 self.event_table.setItem(index, 6, QTableWidgetItem("—"))
             self.event_table.setItem(index, 7, QTableWidgetItem("已记录事件"))
-        self.event_table.resizeColumnsToContents()
+        self.event_table.browse.prepare()
 
 
 # ============================================================
@@ -562,6 +565,15 @@ class StatementDialog(QDialog):
         self.statement_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.statement_table.horizontalHeader().setStretchLastSection(True)
         layout.addWidget(self.statement_table)
+        from src.ui.tables import Browse, dates
+        dates(top_row, self.date_from, self.date_to, self._query)
+        Browse(self.statement_table, "statement", self._open_quote)
+
+    def _open_quote(self):
+        from src.ui.tables import key_at
+        from src.ui.search import show_detail
+        if key_at(self.statement_table):
+            show_detail(self, "报价", int(key_at(self.statement_table)))
 
     def _query(self):
         customer_name = self.customer_combo.currentText().strip()
@@ -607,6 +619,7 @@ class StatementDialog(QDialog):
             pending = total_amount - received
 
             self.statement_table.setItem(i, 0, QTableWidgetItem(r.get("quote_date", "")))
+            self.statement_table.item(i, 0).setData(Qt.ItemDataRole.UserRole, r["id"])
             self.statement_table.setItem(i, 1, QTableWidgetItem(r.get("series", "")))
             self.statement_table.setItem(i, 2, QTableWidgetItem(r.get("cpu", "")))
             self.statement_table.setItem(i, 3, QTableWidgetItem(str(quantity)))
@@ -626,7 +639,7 @@ class StatementDialog(QDialog):
                 total_sale += total_amount
                 total_received += received
 
-        self.statement_table.resizeColumnsToContents()
+        self.statement_table.browse.prepare()
 
         total_pending = total_sale - total_received
         self.summary_label.setText(
@@ -742,7 +755,7 @@ def export_statement_to_excel(records, customer_name, current="", period=""):
 # ============================================================
 # 编辑机型对话框
 # ============================================================
-class ProductEditDialog(QDialog):
+class ProductEditDialog(DraftDialog):
     def __init__(self, parent=None, product=None):
         super().__init__(parent)
         self.product = product  # dict or None
@@ -806,7 +819,7 @@ class ProductEditDialog(QDialog):
 # ============================================================
 # 客户编辑对话框
 # ============================================================
-class CustomerDialog(QDialog):
+class CustomerDialog(DraftDialog):
     def __init__(self, parent=None, customer=None):
         super().__init__(parent)
         self.customer = customer
@@ -873,7 +886,7 @@ class CustomerDialog(QDialog):
 # ============================================================
 # 报价记录编辑对话框
 # ============================================================
-class QuoteEditDialog(QDialog):
+class QuoteEditDialog(DraftDialog):
     def __init__(self, parent=None, quote=None, batch_id=None, customer_id=None):
         super().__init__(parent)
         self.quote = quote
@@ -1026,7 +1039,8 @@ class OperationLogDialog(QDialog):
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.horizontalHeader().setStretchLastSection(True)
-        self.table.setSortingEnabled(True)
+        from src.ui.tables import Browse
+        Browse(self.table,"log")
 
         layout.addWidget(self.table)
 
@@ -1060,4 +1074,4 @@ class OperationLogDialog(QDialog):
                 ),
             )
             self.table.setItem(i, 3, QTableWidgetItem(log.get("description", "")))
-        self.table.resizeColumnsToContents()
+        self.table.browse.prepare()

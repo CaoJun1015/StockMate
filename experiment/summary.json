@@ -1,0 +1,48 @@
+{
+  "baseline": "79c8ea413a69b445aeda4db436fbde5d731f9672",
+  "candidate": "11cdf50da0b07b60ff5a94a548448345e34e350d",
+  "comparisons": [
+    {
+      "action": "suite",
+      "seed": 19009,
+      "count": 231,
+      "sha256": "0838ad121aecf365d9522abdca15d2bcd0d99da2eb15998e680f3c28612c63c2"
+    },
+    {
+      "action": "refund",
+      "seed": 19009,
+      "count": 631,
+      "sha256": "f6fc0e84e3992a56cc309cb6ece57c3a3eac25a8a98d22e8f9964c296911355f"
+    },
+    {
+      "action": "refund",
+      "seed": 20261214,
+      "count": 631,
+      "sha256": "38f81df113c693f4e63baeb1c201a05e866d1bc5e63749ff0f2c17ea2c659c97"
+    },
+    {
+      "action": "properties",
+      "seed": 19009,
+      "count": 59,
+      "sha256": "8d239ea67da16ae92403551d1676c24d179ff38e87cd06d29e83c637a2cd2aac"
+    },
+    {
+      "action": "properties",
+      "seed": 20261214,
+      "count": 46,
+      "sha256": "32c0252e8a0beadfcf1357a6c2cb883f8be5369bed0c26be83320950abc9c5df"
+    },
+    {
+      "action": "browse",
+      "seed": 19009,
+      "count": 154,
+      "sha256": "fa9d91c7ba4270bad17bbf9d24615c4af0ba6b1cd6ef288f0df82d3742d7184d"
+    },
+    {
+      "action": "browse",
+      "seed": 20261214,
+      "count": 154,
+      "sha256": "7fd8ecb19f36cdb866651fa38ed252823be198015d51030a99ef0f9ea143404c"
+    }
+  ]
+}

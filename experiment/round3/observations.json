@@ -1,0 +1,124 @@
+{
+  "base": "79c8ea4",
+  "saved_rates_by_scale": {
+    "100": [
+      [
+        "saved-rate",
+        0,
+        "6.5%",
+        0.065
+      ],
+      [
+        "saved-rate",
+        1,
+        "6.5%",
+        0.08
+      ],
+      [
+        "saved-rate",
+        2,
+        "6.5%",
+        0.13
+      ]
+    ],
+    "125": [
+      [
+        "saved-rate",
+        0,
+        "6.5%",
+        0.065
+      ],
+      [
+        "saved-rate",
+        1,
+        "6.5%",
+        0.08
+      ],
+      [
+        "saved-rate",
+        2,
+        "6.5%",
+        0.13
+      ]
+    ],
+    "150": [
+      [
+        "saved-rate",
+        0,
+        "6.5%",
+        0.065
+      ],
+      [
+        "saved-rate",
+        1,
+        "6.5%",
+        0.08
+      ],
+      [
+        "saved-rate",
+        2,
+        "6.5%",
+        0.13
+      ]
+    ],
+    "200": [
+      [
+        "saved-rate",
+        0,
+        "6.5%",
+        0.065
+      ],
+      [
+        "saved-rate",
+        1,
+        "6.5%",
+        0.08
+      ],
+      [
+        "saved-rate",
+        2,
+        "6.5%",
+        0.13
+      ]
+    ]
+  },
+  "word": [
+    [
+      "split",
+      2,
+      [
+        "小新Pro16- ultra5-225/32/1T"
+      ],
+      [
+        {
+          "raw": "小新Pro16- ultra5-225/32/1T",
+          "series": "小新Pro16-",
+          "cpu": "ULTRA5-225",
+          "storage": "1T",
+          "note": "32"
+        }
+      ]
+    ],
+    [
+      "counterexample",
+      "mixed",
+      [
+        "清单"
+      ],
+      [
+        "清单",
+        "ThinkPad I5-13500H 16G 1T"
+      ]
+    ]
+  ],
+  "png": [
+    [
+      "counterexample",
+      "rename-2",
+      "changed pages",
+      [
+        1
+      ]
+    ]
+  ]
+}

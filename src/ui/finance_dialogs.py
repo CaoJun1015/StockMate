@@ -8,6 +8,7 @@ from src.ui.inputs import MoneyEdit, guard_inputs
 from src.ui.diagnostic_dialog import error_dialog
 from collections import Counter
 
+from src.ui.controls import DraftDialog
 from PyQt6.QtCore import QDate, QSettings, Qt
 from PyQt6.QtWidgets import (
     QCheckBox,
@@ -62,7 +63,7 @@ def _money_spin(*, allow_negative=False):
     return MoneyEdit(allow_negative=allow_negative)
 
 
-class AmountDialog(QDialog):
+class AmountDialog(DraftDialog):
     def accept(self):
         for field in self.findChildren(MoneyEdit):
             if not field.check(positive=isinstance(self, (ManualEntryDialog, TransferDialog))):
@@ -73,7 +74,7 @@ class AmountDialog(QDialog):
 SUPPLIER_NAME_ROLE = Qt.ItemDataRole.UserRole + 1
 
 
-class BatchDialog(QDialog):
+class BatchDialog(DraftDialog):
     def __init__(self, parent=None, *, db_path=None, submit=None):
         super().__init__(parent)
         self.db_path = db_path
@@ -468,7 +469,7 @@ class AdjustmentDialog(AmountDialog):
         }
 
 
-class ReturnDialog(QDialog):
+class ReturnDialog(DraftDialog):
     def __init__(self, title: str, parent=None, *, max_quantity=1, db_path=None,
                  allow_restock=False, allocations=None, original_quantity=None,
                  preview_callback=None):

@@ -76,6 +76,15 @@ class ProductTab(QWidget):
         if keyword is None:
             keyword = self.main.search_edit.text().strip()
         products = list_products(keyword)
+        panel = self.main.quote_panel
+        if panel.current_product_id is not None and all(p["id"] != panel.current_product_id for p in products):
+            if not panel.allow_discard():
+                from PyQt6.QtCore import QSignalBlocker
+                with QSignalBlocker(self.main.search_edit):
+                    self.main.search_edit.setText(getattr(self,"last_keyword",""))
+                return
+            panel.reset_form()
+        self.last_keyword = keyword
 
         with refreshing_table(self.product_table, key_column=0):
             self.product_table.setRowCount(len(products))
@@ -91,8 +100,9 @@ class ProductTab(QWidget):
                 remaining = p.get("total_remaining", 0)
                 self.product_table.setItem(i, 8, NumericTableWidgetItem(remaining, remaining))
 
-            self.product_table.resizeColumnsToContents()
-            self.product_table.setColumnWidth(1, 180)
+            if not hasattr(self.product_table, "browse"):
+                self.product_table.resizeColumnsToContents()
+                self.product_table.setColumnWidth(1, 180)
         self.main.status_label.setText(f"共 {len(products)} 条机型")
         if self.product_table.currentRow() >= 0:
             if not search_only or getattr(self.main.quote_panel, "refresh_pending", False):
@@ -108,6 +118,15 @@ class ProductTab(QWidget):
         if row < 0:
             return
         pid = int(self.product_table.item(row, 0).text())
+        panel = self.main.quote_panel
+        if panel.current_product_id is not None and panel.current_product_id != pid:
+            if not panel.allow_discard():
+                from PyQt6.QtCore import QSignalBlocker
+                from src.ui.tables import restore_key
+                with QSignalBlocker(self.product_table):
+                    restore_key(self.product_table,str(panel.current_product_id),1)
+                return
+            panel.reset_form()
         series = self.product_table.item(row, 1).text()
         cpu = self.product_table.item(row, 2).text()
         ram = self.product_table.item(row, 3).text()

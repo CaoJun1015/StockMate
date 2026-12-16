@@ -1,0 +1,880 @@
+file,symbol,line,parameters
+run.py,launch,9,
+src/diagnostics.py,build_info,55,
+src/diagnostics.py,encoded,61,value
+src/diagnostics.py,safe_file,65,path
+src/diagnostics.py,safe_event,71,raw
+src/diagnostics.py,code_locations,115,
+src/diagnostics.py,PriorityQueue.offer,130,"self, row"
+src/diagnostics.py,Lease.__init__,151,"self, path"
+src/diagnostics.py,Lease.close,161,self
+src/diagnostics.py,Storage.doRollover,166,self
+src/diagnostics.py,Storage.handleError,170,"self, record"
+src/diagnostics.py,Recorder.__init__,175,"self, directory=None"
+src/diagnostics.py,Recorder.cleanup,219,self
+src/diagnostics.py,Recorder.record,254,"self, event, result, *, exc=None, **fields"
+src/diagnostics.py,Recorder.info_fields,289,self
+src/diagnostics.py,Recorder._write,292,self
+src/diagnostics.py,Recorder._drain_queue,307,self
+src/diagnostics.py,Recorder.close,343,self
+src/diagnostics.py,Recorder.snapshot,350,"self, days=7, current_only=False, limit=None"
+src/diagnostics.py,Recorder.export,427,"self, destination, days=7, current_only=False, focus_error=None, symptom=None"
+src/diagnostics.py,emit,501,"event, result, **fields"
+src/diagnostics.py,describe_database,506,"path, source, actual, supported"
+src/diagnostics.py,transaction_event,569,result
+src/diagnostics.py,rejection,575,code=None
+src/diagnostics.py,handled,580,"exc, code='UNEXPECTED_EXCEPTION'"
+src/diagnostics.py,start,591,
+src/diagnostics.py,child_span,601,
+src/diagnostics.py,phase,610,name
+src/instance_lock.py,api,10,"library, name, result, *arguments"
+src/instance_lock.py,acquire,17,
+src/main.py,MainWindow.__init__,78,"self, *, startup_message=None, regular_backup=None"
+src/main.py,MainWindow.dispatch_business,262,"self, dialog, hit, label"
+src/main.py,MainWindow.open_search,266,self
+src/main.py,MainWindow._build_data_safety_menu,277,self
+src/main.py,MainWindow._build_about_menu,307,self
+src/main.py,MainWindow.on_about,315,self
+src/main.py,MainWindow._update_data_button,342,self
+src/main.py,MainWindow.on_data_center,349,self
+src/main.py,MainWindow.on_reconcile_database,359,self
+src/main.py,MainWindow.on_export_reconciliation_report,378,self
+src/main.py,MainWindow._historical_repair_plan,402,self
+src/main.py,MainWindow.on_export_historical_anomalies,406,self
+src/main.py,MainWindow.on_repair_historical_anomalies,427,self
+src/main.py,MainWindow.on_create_database_backup,440,self
+src/main.py,MainWindow.on_restore_database,455,self
+src/main.py,MainWindow._restore_backup,467,"self, file_path, backup_format"
+src/main.py,MainWindow.on_statement,484,self
+src/main.py,MainWindow._build_customer_tab,491,self
+src/main.py,MainWindow._build_records_tab,495,self
+src/main.py,MainWindow.on_search,499,"self, text"
+src/main.py,MainWindow._build_supplier_tab,505,self
+src/main.py,MainWindow._refresh_selected_tab,512,"self, index"
+src/main.py,MainWindow.refresh_after_write,522,self
+src/main.py,MainWindow.refresh_records,533,self
+src/main.py,MainWindow.on_follow_up,539,self
+src/main.py,MainWindow.on_monthly_report,545,self
+src/main.py,MainWindow.on_remote_diagnose,551,self
+src/main.py,MainWindow._show_diagnose_steps,606,"self, parent_dlg, key"
+src/main.py,MainWindow._save_diagnose_report,668,"self, key, selected_path"
+src/main.py,MainWindow.on_shipment_flow,678,self
+src/main.py,MainWindow.on_broadcast,684,self
+src/main.py,MainWindow.on_export_excel,691,self
+src/main.py,MainWindow.on_export_json,695,self
+src/main.py,MainWindow.closeEvent,704,"self, event"
+src/main.py,MainWindow.on_import_json,715,self
+src/main.py,MainWindow.on_show_logs,722,self
+src/main.py,_run_restricted_startup,728,"app, assessment"
+src/main.py,_event_loop,735,"app, window"
+src/main.py,_restart,742,
+src/main.py,main,754,
+src/main.py,_open_workspace,786,app
+src/models/connection.py,get_app_path,20,
+src/models/connection.py,get_data_dir,26,
+src/models/connection.py,get_database_path,37,
+src/models/connection.py,get_backup_dir,41,
+src/models/connection.py,restrict_database_writes,59,db_path
+src/models/connection.py,_allow_database_maintenance,71,db_path
+src/models/connection.py,_require_database_write,80,path: Path
+src/models/connection.py,connect,86,"db_path: str | os.PathLike[str] | None=None, *, read_only: bool=False"
+src/models/connection.py,isolated_preview,103,source
+src/models/connection.py,transaction,116,"db_path: str | os.PathLike[str] | None=None, *, immediate: bool=True"
+src/models/connection.py,DatabaseRestoreError.__init__,156,"self, message: str, safety_backup: BackupInfo | None=None"
+src/models/connection.py,file_sha256,161,path: Path
+src/models/connection.py,create_backup,169,"db_path: str | os.PathLike[str] | None=None, *, prefix: str='diaohuo_backup', retain: bool=True"
+src/models/connection.py,database_version_and_integrity,205,path: Path
+src/models/connection.py,copy_database,218,"source_path: Path, destination_path: Path"
+src/models/daily_queries.py,read_source_document,9,"path, customer, target"
+src/models/daily_queries.py,_utc_midnight,27,day
+src/models/daily_queries.py,daily_entries,38,"db_path, day, by_recorded=False, *, end=None"
+src/models/daily_queries.py,linked_entries,93,"db_path, entry_id"
+src/models/database_overview.py,read_overview,29,path
+src/models/database_overview.py,supplier_names,67,"path, ids"
+src/models/finance_queries.py,get_finance_setup_state,10,db_path=None
+src/models/finance_queries.py,list_financial_accounts,51,"*, include_inactive: bool=False, db_path=None"
+src/models/finance_queries.py,list_account_transactions,77,"*, date_from: str, date_to: str, db_path=None"
+src/models/finance_queries.py,list_finance_categories,109,"kind: str | None=None, *, include_inactive: bool=False, db_path=None"
+src/models/finance_queries.py,get_finance_dashboard,137,"date_from: str | None=None, date_to: str | None=None, db_path=None"
+src/models/finance_queries.py,list_operating_entries,217,"*, date_from: str | None=None, date_to: str | None=None, event_type: str | None=None, status: str | None=None, source_id: str | int | None=None, keyword: str | None=None, limit: int=1000, db_path=None"
+src/models/finance_queries.py,get_operating_entry_detail,285,"entry_id: int, db_path=None"
+src/models/finance_queries.py,counterparty_rows,400,"conn, kind, *, include_settled=False, party_id=None"
+src/models/finance_queries.py,list_counterparty_balances,480,"kind: str, db_path=None, *, include_settled=False, party_id=None"
+src/models/finance_queries.py,get_profit_report,488,"*, date_from: str, date_to: str, group_by: str='quote', db_path=None"
+src/models/finance_queries.py,get_customer_actual_performance,552,"customer_id: int, db_path=None"
+src/models/finance_queries.py,get_missing_supplier_ledger_balances,609,conn
+src/models/finance_queries.py,collect_finance_reconciliation_snapshot,629,"db_path=None, *, conn=None"
+src/models/finance_queries.py,get_monthly_activity,1040,"date_from: str, date_to: str, db_path=None"
+src/models/finance_repository.py,_dict,13,row: sqlite3.Row | None
+src/models/finance_repository.py,get_finance_settings,17,"conn: sqlite3.Connection, *, create=True"
+src/models/finance_repository.py,set_finance_enabled,27,"conn: sqlite3.Connection, enabled_at: str"
+src/models/finance_repository.py,get_finance_enabled_at,35,conn: sqlite3.Connection
+src/models/finance_repository.py,insert_ledger_account,39,"conn: sqlite3.Connection, *, code: str, name: str, account_type: str='asset', is_system: bool=False"
+src/models/finance_repository.py,get_ledger_account,55,"conn: sqlite3.Connection, account_id: int"
+src/models/finance_repository.py,get_ledger_account_by_code,67,"conn: sqlite3.Connection, code: str"
+src/models/finance_repository.py,update_ledger_account,79,"conn: sqlite3.Connection, account_id: int, *, name: str, is_active: bool"
+src/models/finance_repository.py,insert_finance_category,93,"conn: sqlite3.Connection, *, name: str, kind: str, affects_profit: bool=True"
+src/models/finance_repository.py,update_finance_category,107,"conn: sqlite3.Connection, category_id: int, *, name: str, is_active: bool"
+src/models/finance_repository.py,get_finance_category,121,"conn: sqlite3.Connection, category_id: int, *, kind: str | None=None, active_only: bool=False"
+src/models/finance_repository.py,find_ledger_entry_by_key,143,"conn: sqlite3.Connection, idempotency_key: str"
+src/models/finance_repository.py,insert_ledger_entry,155,"conn: sqlite3.Connection, *, entry_date: str, event_type: str, source_type: str, source_id: str | None, idempotency_key: str, status: str='normal', reversal_of_id: int | None=None, supersedes_id: int | None=None, reason: str='', remark: str=''"
+src/models/finance_repository.py,insert_ledger_line,190,"conn: sqlite3.Connection, *, entry_id: int, account_id: int, debit_cents: int, credit_cents: int, customer_id: int | None=None, supplier_id: int | None=None, quote_id: int | None=None, batch_id: int | None=None, category_id: int | None=None"
+src/models/finance_repository.py,get_ledger_entry,222,"conn: sqlite3.Connection, entry_id: int"
+src/models/finance_repository.py,list_ledger_lines,231,"conn: sqlite3.Connection, entry_id: int"
+src/models/finance_repository.py,set_ledger_entry_status,244,"conn: sqlite3.Connection, entry_id: int, status: str"
+src/models/finance_repository.py,ledger_entry_has_reversal,255,"conn: sqlite3.Connection, entry_id: int"
+src/models/finance_repository.py,account_balance_cents,262,"conn: sqlite3.Connection, account_id: int"
+src/models/finance_repository.py,party_balance_cents,272,"conn, customer, owner_id"
+src/models/finance_repository.py,finance_setup_control_totals,282,conn: sqlite3.Connection
+src/models/finance_repository.py,has_supplier_payment_allocations,319,conn: sqlite3.Connection
+src/models/finance_repository.py,list_supplier_batches_for_allocation,325,conn: sqlite3.Connection
+src/models/finance_repository.py,list_supplier_payments_for_allocation,338,conn: sqlite3.Connection
+src/models/finance_repository.py,list_open_customer_balances,350,conn: sqlite3.Connection
+src/models/finance_repository.py,reset_customer_balances,369,conn: sqlite3.Connection
+src/models/finance_repository.py,set_customer_balance,373,"conn: sqlite3.Connection, customer_id: int, balance_cents: int"
+src/models/finance_repository.py,list_open_receivable_quotes,384,conn: sqlite3.Connection
+src/models/finance_repository.py,list_nonzero_supplier_balances,402,conn: sqlite3.Connection
+src/models/finance_repository.py,list_opening_inventory_batches,414,conn: sqlite3.Connection
+src/models/finance_repository.py,list_active_unreversed_payments,426,"conn: sqlite3.Connection, *, owner_field: str, owner_id: int, pay_type: str"
+src/models/finance_repository.py,customer_payment_allocated_cents,453,"conn: sqlite3.Connection, payment_id: int"
+src/models/finance_repository.py,supplier_payment_allocated_cents,466,"conn: sqlite3.Connection, payment_id: int"
+src/models/finance_repository.py,payment_refunded_cents,479,"conn: sqlite3.Connection, payment_id: int"
+src/models/finance_repository.py,list_payment_refunds,489,"conn: sqlite3.Connection, payment_id: int"
+src/models/finance_repository.py,insert_payment_refund_allocation,500,"conn: sqlite3.Connection, payment_id: int, amount_cents: int, *, sales_return_id: int | None=None, purchase_return_id: int | None=None"
+src/models/finance_repository.py,list_unattributed_cash_refunds,519,"conn: sqlite3.Connection, *, owner_field: str, owner_id: int, pay_type: str"
+src/models/finance_repository.py,list_supplier_payable_batches,562,"conn: sqlite3.Connection, supplier_id: int"
+src/models/finance_repository.py,sales_return_totals,590,"conn: sqlite3.Connection, quote_id: int"
+src/models/finance_repository.py,list_customer_allocations_for_release,603,"conn: sqlite3.Connection, quote_id: int"
+src/models/finance_repository.py,list_supplier_allocations_for_release,626,"conn: sqlite3.Connection, batch_id: int"
+src/models/finance_repository.py,supplier_batch_allocated_cents,649,"conn: sqlite3.Connection, batch_id: int"
+src/models/finance_repository.py,clear_import_defaults,662,"conn: sqlite3.Connection, *, accounts: bool, categories: bool"
+src/models/finance_repository.py,update_import_ledger_links,670,"conn: sqlite3.Connection, entry_id: int, *, reversal_of_id: int | None, supersedes_id: int | None"
+src/models/finance_repository.py,update_import_finance_settings,683,"conn: sqlite3.Connection, *, enabled_at: str | None, initialized_at: str | None, created_at: str | None=None"
+src/models/finance_repository.py,insert_shipment_snapshot,696,"conn: sqlite3.Connection, *, quote_id: int, shipped_date: str, quantity: int, unit_sale_cents: int, unit_cost_cents: int | None, cost_cents: int | None=None, ledger_entry_id: int"
+src/models/finance_repository.py,get_shipment_snapshot,725,"conn: sqlite3.Connection, quote_id: int"
+src/models/finance_repository.py,get_historical_quote_cache,737,"conn: sqlite3.Connection, quote_id: int"
+src/models/finance_repository.py,add_supplier_payment_allocation,766,"conn: sqlite3.Connection, payment_id: int, batch_id: int, amount_cents: int"
+src/models/finance_repository.py,list_supplier_payment_allocations,779,"conn: sqlite3.Connection, payment_id: int"
+src/models/finance_repository.py,insert_sales_return,793,"conn: sqlite3.Connection, *, quote_id: int, return_date: str, quantity: int, revenue_cents: int, cost_cents: int, restock_quantity: int, cash_refund_cents: int, account_id: int | None, ledger_entry_id: int, reason: str"
+src/models/finance_repository.py,insert_purchase_return,828,"conn: sqlite3.Connection, *, batch_id: int, supplier_id: int, return_date: str, quantity: int, amount_cents: int, cash_refund_cents: int, account_id: int | None, ledger_entry_id: int, reason: str"
+src/models/inventory_repository.py,normalize_sn_list,9,"value: str | list[str] | tuple[str, ...] | None"
+src/models/inventory_repository.py,_table_exists,20,"conn: sqlite3.Connection, table: str"
+src/models/inventory_repository.py,serialize_sn_list,26,"value: str | list[str] | tuple[str, ...] | None"
+src/models/inventory_repository.py,insert_inventory_movement,30,"conn: sqlite3.Connection, *, movement_date: str, movement_type: str, product_id: int, batch_id: int, quantity_delta: int, unit_cost_cents: int, source_type: str, source_id: int | str | None, idempotency_key: str, shipment_allocation_id: int | None=None, ledger_entry_id: int | None=None, sn_list: str | list[str] | None=None"
+src/models/inventory_repository.py,insert_shipment_allocation,67,"conn: sqlite3.Connection, *, shipment_snapshot_id: int, batch_id: int, quantity: int, unit_cost_cents: int, sn_list: str | list[str] | None=None"
+src/models/inventory_repository.py,inventory_balance,88,"conn: sqlite3.Connection, batch_id: int"
+src/models/inventory_repository.py,apply_inventory_delta,95,"conn: sqlite3.Connection, *, batch_id: int, quantity_delta: int"
+src/models/inventory_repository.py,list_shipment_allocations,122,"conn: sqlite3.Connection, *, quote_id: int | None=None, snapshot_id: int | None=None"
+src/models/inventory_repository.py,returned_quantity_for_allocation,163,"conn: sqlite3.Connection, shipment_allocation_id: int"
+src/models/inventory_repository.py,allocated_return_quantity_for_quote,172,"conn, quote_id: int"
+src/models/inventory_repository.py,returned_sns_for_allocation,180,"conn: sqlite3.Connection, shipment_allocation_id: int"
+src/models/inventory_repository.py,insert_sales_return_allocation,189,"conn, return_id, allocation_id, quantity, restock_quantity, sn_list"
+src/models/inventory_repository.py,_active_shipped_sn_counts,199,conn
+src/models/inventory_repository.py,_reviewed_sn_allocations,221,conn
+src/models/inventory_repository.py,_released_sn_allocations,234,conn
+src/models/inventory_repository.py,_active_shipped_sn_product_counts,247,conn
+src/models/inventory_repository.py,shipped_sn_keys,285,conn: sqlite3.Connection
+src/models/inventory_repository.py,shipped_sns,290,conn: sqlite3.Connection
+src/models/inventory_repository.py,duplicate_active_shipped_sns,300,conn: sqlite3.Connection
+src/models/inventory_repository.py,list_inventory_movements,349,"conn: sqlite3.Connection, *, batch_id: int | None=None"
+src/models/migrations.py,DatabaseMigrationError.__init__,16,"self, message: str, backup: BackupInfo | None=None"
+src/models/migrations.py,NewerDatabaseError.__init__,23,"self, path, actual"
+src/models/migrations.py,check_supported_schema,28,path
+src/models/migrations.py,_table_exists,40,"conn: sqlite3.Connection, table: str"
+src/models/migrations.py,_columns,46,"conn: sqlite3.Connection, table: str"
+src/models/migrations.py,_add_column,50,"conn: sqlite3.Connection, table: str, definition: str"
+src/models/migrations.py,_to_cents,56,"value: object, table: str, record_id: int, column: str"
+src/models/migrations.py,_backfill_money,70,"conn: sqlite3.Connection, table: str, source: str, target: str"
+src/models/migrations.py,_ensure_legacy_compatibility_columns,83,conn: sqlite3.Connection
+src/models/migrations.py,_needs_v2_schema_repair,143,conn: sqlite3.Connection
+src/models/migrations.py,_validate_v2_money,182,conn: sqlite3.Connection
+src/models/migrations.py,_migrate_v2_to_v3,226,conn: sqlite3.Connection
+src/models/migrations.py,_verify_v3_schema,246,conn: sqlite3.Connection
+src/models/migrations.py,_execute_current_schema,280,conn: sqlite3.Connection
+src/models/migrations.py,_migrate_v3_to_v4,288,conn: sqlite3.Connection
+src/models/migrations.py,_verify_v4_schema,298,conn: sqlite3.Connection
+src/models/migrations.py,_migrate_v4_to_v5,340,conn: sqlite3.Connection
+src/models/migrations.py,_migrate_v5_to_v6,509,conn: sqlite3.Connection
+src/models/migrations.py,_verify_v5_schema,560,conn: sqlite3.Connection
+src/models/migrations.py,_verify_migrated_inventory,567,conn: sqlite3.Connection
+src/models/migrations.py,_migrate_v6_to_v7,581,conn: sqlite3.Connection
+src/models/migrations.py,_verify_v6_schema,586,conn: sqlite3.Connection
+src/models/migrations.py,_migration_snapshot,592,conn: sqlite3.Connection
+src/models/migrations.py,_verify_database_structure,625,"conn: sqlite3.Connection, backup: BackupInfo | None"
+src/models/migrations.py,_verify_database,662,"conn: sqlite3.Connection, backup: BackupInfo | None"
+src/models/migrations.py,verify_current_database,667,conn: sqlite3.Connection
+src/models/migrations.py,_migrate_legacy_to_v2,673,conn: sqlite3.Connection
+src/models/migrations.py,migrate_database,787,db_path: str | Path
+src/models/migrations.py,rebuild_import_history,943,"conn: sqlite3.Connection, source_version: int"
+src/models/payment_queries.py,_original,9,"conn, payment, rows, key"
+src/models/payment_queries.py,read_payment_detail,53,"db_path, payment_id"
+src/models/queries.py,export_backup_data,50,db_path=None
+src/models/queries.py,list_inventory_movements,68,"batch_id: int, db_path=None"
+src/models/queries.py,list_shipment_allocations,76,"quote_id: int, db_path=None"
+src/models/queries.py,list_products,84,"keyword: str='', db_path=None"
+src/models/queries.py,list_batches,114,"product_id: int, db_path=None"
+src/models/queries.py,list_customers,142,"keyword: str='', db_path=None"
+src/models/queries.py,get_customer,163,"customer_id: int, db_path=None"
+src/models/queries.py,get_customer_reference_counts,176,"customer_id: int, db_path=None"
+src/models/queries.py,list_suppliers,193,"keyword: str='', db_path=None"
+src/models/queries.py,get_supplier,214,"supplier_id: int, db_path=None"
+src/models/queries.py,get_supplier_purchase_history,227,"supplier_id: int, db_path=None"
+src/models/queries.py,get_supplier_reference_counts,248,"supplier_id: int, db_path=None"
+src/models/queries.py,get_batch_detail,265,"batch_id: int, db_path=None"
+src/models/queries.py,get_batch_remaining,282,"batch_id: int, db_path=None"
+src/models/queries.py,get_customer_default_tax_rate,287,"customer_id: int, db_path=None"
+src/models/queries.py,get_payment_detail,292,"payment_id: int, db_path=None"
+src/models/queries.py,get_operation_logs,315,"limit: int=100, db_path=None"
+src/models/queries.py,get_quote_detail,329,"quote_id: int, db_path=None"
+src/models/queries.py,_quote_query,356,"keyword, date_from, date_to, customer_id, status, limit=None, offset=0"
+src/models/queries.py,search_quotes,440,"keyword='', date_from='', date_to='', customer_id=None, db_path=None, *, status=None, sort=None"
+src/models/queries.py,sorted_quotes,450,"conn, sql, params, sort"
+src/models/queries.py,quote_page,472,"keyword, date_from, date_to, status, *, limit, offset, include_summary, db_path=None, sort=None, anchor=None"
+src/models/queries.py,export_quotes,504,"date_from: str='', date_to: str='', customer_id: int | None=None, db_path=None"
+src/models/queries.py,get_customer_statement,518,"customer_id: int, date_from: str='', date_to: str='', db_path=None"
+src/models/queries.py,get_customer_history,563,"customer_id: int, db_path=None"
+src/models/queries.py,get_customer_stats,567,"customer_id: int, db_path=None"
+src/models/queries.py,get_receivables,578,db_path=None
+src/models/queries.py,get_payables,606,db_path=None
+src/models/queries.py,get_payment_flow,625,"pay_type=None, customer_id=None, supplier_id=None, date_from=None, date_to=None, db_path=None"
+src/models/queries.py,get_audit_events,672,"entity_type=None, entity_id=None, limit=200, db_path=None"
+src/models/queries.py,_json_object,699,value
+src/models/queries.py,list_financial_audit_events,709,"*, date_from=None, date_to=None, category=None, action=None, keyword='', entity_id=None, limit=500, db_path=None"
+src/models/queries.py,get_financial_audit_detail,816,"event_id: int, db_path=None"
+src/models/queries.py,get_quote_assist_history,904,"*, series='', cpu='', ram='', storage='', gpu='', db_path=None"
+src/models/queries.py,get_customer_price_history_query,966,"customer_name: str, series: str='', *, db_path=None"
+src/models/queries.py,list_stale_quotes,999,"status: str, cutoff: str, today: str, db_path=None"
+src/models/queries.py,get_latest_price_snapshot,1026,"before_date=None, db_path=None"
+src/models/queries.py,list_price_snapshots,1060,db_path=None
+src/models/queries.py,get_slow_movers,1074,"date_from: str, date_to: str, db_path=None"
+src/models/queries.py,collect_reconciliation_snapshot,1113,"db_path=None, *, conn=None"
+src/models/queries.py,collect_reconciliation_snapshots,1390,"db_path=None, *, conn=None"
+src/models/queries.py,shipment_sn_index,1405,db_path=None
+src/models/queries.py,find_sn_batch_matches,1423,"sn: str, db_path=None"
+src/models/queries.py,get_sn_lifecycle,1449,"sn: str, db_path=None, *, product_id=None"
+src/models/repair_repository.py,snapshot_digest,10,conn
+src/models/repair_repository.py,maintenance_blocker,20,conn
+src/models/repair_repository.py,supplier_evidence,29,"conn, number"
+src/models/repair_repository.py,unused_customer,44,"conn, number"
+src/models/repair_repository.py,_allocations_match,56,"conn, number, customer, refunds"
+src/models/repair_repository.py,quote_evidence,111,"conn, number"
+src/models/repair_repository.py,batch_evidence,173,"conn, number"
+src/models/repair_repository.py,refresh_cache,238,"conn, change"
+src/models/repair_repository.py,repair_history,259,"path, limit=100"
+src/models/repositories.py,row_dict,16,row: sqlite3.Row | None
+src/models/repositories.py,find_business_request,20,"conn, operation, key"
+src/models/repositories.py,insert_business_request,27,"conn, *, operation, request_key, input_json, payment_id=None, batch_id=None, shipment_id=None, sales_return_id=None, purchase_return_id=None, allocated_cents=None, warnings_json=None"
+src/models/repositories.py,import_record,141,"conn: sqlite3.Connection, table: str, record: dict[str, Any]"
+src/models/repositories.py,update_import_payment_links,159,"conn: sqlite3.Connection, payment_id: int, *, reversal_of_id: int | None, supersedes_id: int | None"
+src/models/repositories.py,insert_price_snapshot,172,"conn: sqlite3.Connection, import_date: str, products: list[dict[str, Any]]"
+src/models/repositories.py,get_active_entity,201,"conn: sqlite3.Connection, table: str, record_id: int"
+src/models/repositories.py,get_quote,217,"conn: sqlite3.Connection, quote_id: int"
+src/models/repositories.py,get_payment,221,"conn: sqlite3.Connection, payment_id: int"
+src/models/repositories.py,insert_product,227,"conn: sqlite3.Connection, *, series: str, cpu: str='', ram: str='', storage: str='', gpu: str='', screen: str='', note: str=''"
+src/models/repositories.py,update_product,246,"conn: sqlite3.Connection, product_id: int, *, series: str, cpu: str='', ram: str='', storage: str='', gpu: str='', screen: str='', note: str=''"
+src/models/repositories.py,list_active_product_batches,265,"conn: sqlite3.Connection, product_id: int"
+src/models/repositories.py,list_active_batch_quotes,278,"conn: sqlite3.Connection, batch_id: int"
+src/models/repositories.py,insert_quote,291,"conn: sqlite3.Connection, *, batch_id: int, customer_id: int | None, quote_price_cents: int, quote_quantity: int, quote_date: str, remark: str, tax_rate: float | None, purchase_tax_inclusive: bool, quote_tax_inclusive: bool"
+src/models/repositories.py,set_quote_status,329,"conn: sqlite3.Connection, quote_id: int, status: str, *, sn_list: str | None=None"
+src/models/repositories.py,update_quote,345,"conn: sqlite3.Connection, quote_id: int, *, batch_id: int, customer_id: int | None, quote_price_cents: int, quote_quantity: int, quote_date: str, remark: str, paid: str, sn_list: str, tax_rate: float | None, purchase_tax_inclusive: bool, quote_tax_inclusive: bool"
+src/models/repositories.py,insert_batch,382,"conn: sqlite3.Connection, *, product_id: int, purchase_price_cents: int, quantity: int, date: str, remark: str, supplier_id: int | None, sn_list: str"
+src/models/repositories.py,list_fifo_receivable_quotes,411,"conn: sqlite3.Connection, customer_id: int"
+src/models/repositories.py,add_quote_received_amount,433,"conn: sqlite3.Connection, quote_id: int, amount_cents: int"
+src/models/repositories.py,update_quote_repair_cache,444,"conn: sqlite3.Connection, quote_id: int, *, received_amount_cents: int, paid: str, status: str"
+src/models/repositories.py,payment_has_reversal,459,"conn: sqlite3.Connection, payment_id: int"
+src/models/repositories.py,list_payment_allocations,469,"conn: sqlite3.Connection, payment_id: int"
+src/models/repositories.py,adjust_supplier_balance,482,"conn: sqlite3.Connection, supplier_id: int, delta_cents: int"
+src/models/repositories.py,restore_missing_supplier_balance,493,"conn: sqlite3.Connection, supplier_id: int, balance_cents: int"
+src/models/repositories.py,adjust_customer_balance,500,"conn: sqlite3.Connection, customer_id: int, delta_cents: int"
+src/models/repositories.py,customers_named,511,"conn, name"
+src/models/repositories.py,insert_customer,515,"conn: sqlite3.Connection, *, name: str, wechat: str='', qq: str='', phone: str='', note: str='', default_tax_rate: float | None=None"
+src/models/repositories.py,update_customer,533,"conn: sqlite3.Connection, customer_id: int, *, name: str, wechat: str='', qq: str='', phone: str='', note: str='', default_tax_rate: float | None=None"
+src/models/repositories.py,insert_supplier,551,"conn: sqlite3.Connection, *, name: str, wechat: str='', qq: str='', phone: str='', note: str=''"
+src/models/repositories.py,update_supplier,567,"conn: sqlite3.Connection, supplier_id: int, *, name: str, wechat: str='', qq: str='', phone: str='', note: str=''"
+src/models/repositories.py,log_operation,583,"conn: sqlite3.Connection, operation: str, table_name: str, record_id: int | None, description: str=''"
+src/models/repositories.py,audit,597,"conn: sqlite3.Connection, entity_type: str, entity_id: int | None, action: str, *, before: dict[str, Any] | None=None, after: dict[str, Any] | None=None, reason: str=''"
+src/models/repositories.py,soft_delete,622,"conn: sqlite3.Connection, table: str, record_id: int, reason: str"
+src/models/repositories.py,insert_payment,645,"conn: sqlite3.Connection, *, quote_id: int | None=None, customer_id: int | None=None, supplier_id: int | None=None, pay_type: str, amount_cents: int, pay_date: str, method: str, remark: str, account_id: int | None=None, entry_kind: str='payment', reversal_of_id: int | None=None, supersedes_id: int | None=None"
+src/models/repositories.py,add_allocation,684,"conn: sqlite3.Connection, payment_id: int, quote_id: int, amount_cents: int"
+src/models/repositories.py,sync_quote_payment_state,697,"conn: sqlite3.Connection, quote_id: int"
+src/models/repositories.py,list_product_batch_ids,733,"conn: sqlite3.Connection, product_id: int"
+src/models/repositories.py,require_empty_import_target,740,conn: sqlite3.Connection
+src/models/repositories.py,find_suppliers_by_exact_name,755,"conn, name: str"
+src/models/search_queries.py,Hit.key,25,self
+src/models/search_queries.py,serials,47,"conn, token"
+src/models/search_queries.py,find_hits,64,"db_path, keyword, *, readonly=False"
+src/models/search_queries.py,pending,94,"conn, customer, owner"
+src/models/search_queries.py,read_detail,103,"db_path, kind, number"
+src/models/search_queries.py,lifecycle,188,"sn, db_path=None, *, product_id=None"
+src/models/startup_history.py,read_startup_history,40,"db_path, kind, *, record_id=None, offset=0, limit=101"
+src/services/business_request.py,validate_key,10,key
+src/services/business_request.py,document_id,16,key
+src/services/business_request.py,BusinessRequest.__init__,22,"self, conn, operation, key, **fields"
+src/services/business_request.py,BusinessRequest.save,36,"self, **result"
+src/services/daily_service.py,_amount,9,row
+src/services/daily_service.py,DailyReport.period,43,self
+src/services/daily_service.py,DailyReport.basis,47,self
+src/services/daily_service.py,DailyReport.can_summarize,51,self
+src/services/daily_service.py,DailyReport.note,56,self
+src/services/daily_service.py,DailyReport.filter,67,"self, kind='', party=''"
+src/services/daily_service.py,DailyReport.breakdown,73,self
+src/services/daily_service.py,DailyReport.totals,90,self
+src/services/daily_service.py,load_day,99,"db_path, day, *, by_recorded=False, readonly=False"
+src/services/daily_service.py,load_range,103,"db_path, day, end, *, by_recorded=False, readonly=False"
+src/services/data_safety.py,candidate_paths,15,"target, app_path=None"
+src/services/data_safety.py,other_sources,23,"target, paths"
+src/services/data_safety.py,file_state,56,path
+src/services/data_safety.py,export_database_copy,72,"source, destination"
+src/services/data_safety.py,backup_metadata,102,path
+src/services/data_safety.py,backup_history,121,target
+src/services/data_safety.py,check_backup_file,133,"path, expected=None"
+src/services/data_safety.py,previous_regular_backup,147,path
+src/services/database_service.py,reconcile_database,34,db_path=None
+src/services/database_service.py,database_source_summary,38,path
+src/services/database_service.py,current_database_is_empty,46,path
+src/services/database_service.py,inspect_database_startup,73,"db_path=None, *, allow_upgrade=True"
+src/services/database_service.py,BackupStatus.run,110,"self, path"
+src/services/database_service.py,finish_normal_startup,125,"assessment: StartupAssessment, status=None"
+src/services/database_service.py,initialize_database,131,"db_path=None, *, confirm_supplier_balance_repair: Callable[[dict[int, int]], bool] | None=None, backup_status=None"
+src/services/database_service.py,_backup_startup,149,"path, migration_backup, reconciliation_note, status=None"
+src/services/database_service.py,import_json_into_empty_database,161,"json_path, db_path"
+src/services/database_service.py,PreparedRestore.require_unchanged,191,"self, target"
+src/services/database_service.py,_require_clean_database,196,path
+src/services/database_service.py,prepare_database_restore,210,"backup_path, db_path=None, *, backup_format='sqlite', expected_schema=None, expected_digest=None"
+src/services/database_service.py,require_unused_trial_target,251,target: Path
+src/services/database_service.py,create_trial_database,258,"prepared: PreparedRestore, target: Path"
+src/services/database_service.py,apply_database_restore,279,"prepared: PreparedRestore, db_path=None"
+src/services/database_service.py,_apply_checked_restore,286,"prepared: PreparedRestore, target: Path"
+src/services/database_service.py,restore_database,337,"backup_path, db_path=None, *, backup_format='sqlite'"
+src/services/exceptions.py,ValidationError.__init__,9,"self, message, *, diagnostic_code=None"
+src/services/finance_service.py,FinanceService.__init__,48,"self, db_path=None"
+src/services/finance_service.py,FinanceService._positive_cents,52,value: int
+src/services/finance_service.py,FinanceService._category,58,"conn, category_id: int, kind: str"
+src/services/finance_service.py,FinanceService._opening_lines,70,"debit_code: str, credit_code: str, amount_cents: int, **dimensions"
+src/services/finance_service.py,FinanceService._backfill_supplier_allocations,81,"self, conn"
+src/services/finance_service.py,FinanceService.initialize_finance,123,"self, enabled_at: str, accounts: list[dict]"
+src/services/finance_service.py,FinanceService.create_account,297,"self, name: str, *, opening_balance_cents: int=0"
+src/services/finance_service.py,FinanceService.update_account,356,"self, account_id: int, *, name: str, is_active: bool"
+src/services/finance_service.py,FinanceService.create_category,376,"self, name: str, kind: str"
+src/services/finance_service.py,FinanceService.update_category,393,"self, category_id: int, *, name: str, is_active: bool"
+src/services/finance_service.py,FinanceService.record_income,419,"self, *, account_id: int, category_id: int, amount_cents: int, entry_date: str, remark: str='', customer_id: int | None=None, supplier_id: int | None=None, quote_id: int | None=None, operation_id: str | None=None"
+src/services/finance_service.py,FinanceService.record_expense,468,"self, *, account_id: int, category_id: int, amount_cents: int, entry_date: str, remark: str='', customer_id: int | None=None, supplier_id: int | None=None, quote_id: int | None=None, operation_id: str | None=None, expected_funds=None, confirm_negative=False"
+src/services/finance_service.py,FinanceService.transfer,523,"self, *, from_account_id: int, to_account_id: int, amount_cents: int, entry_date: str, remark: str='', operation_id: str | None=None, expected_funds=None, confirm_negative=False"
+src/services/finance_service.py,FinanceService.adjust_account,563,"self, *, account_id: int, delta_cents: int, entry_date: str, reason: str, operation_id: str | None=None, expected_funds=None, confirm_negative=False"
+src/services/finance_service.py,FinanceService.reconcile_account,609,"self, *, account_id: int, actual_balance_cents: int, entry_date: str, reason: str, expected_funds=None, confirm_negative=False"
+src/services/finance_service.py,FinanceService.void_entry,655,"self, entry_id: int, *, entry_date: str, reason: str"
+src/services/funds.py,funds_audit,22,"impact, confirmed"
+src/services/funds.py,impact_for,26,"conn, account_id, delta_cents, *, actual=False"
+src/services/funds.py,preview_funds,35,"db_path, account_id, delta_cents, *, actual=False"
+src/services/funds.py,verify_funds,41,"current, expected, confirmed=False, *, adjustment=False"
+src/services/historical_repair_service.py,_review_guidance,29,report
+src/services/historical_repair_service.py,display_values,52,"entity, values"
+src/services/historical_repair_service.py,CacheChange.title,77,self
+src/services/historical_repair_service.py,CacheChange.summary,80,self
+src/services/historical_repair_service.py,HistoricalRepairPlan.format_text,93,self
+src/services/historical_repair_service.py,_derive,108,"conn, report"
+src/services/historical_repair_service.py,HistoricalRepairService.__init__,156,"self, db_path=None"
+src/services/historical_repair_service.py,HistoricalRepairService.audit,159,self
+src/services/historical_repair_service.py,HistoricalRepairService._create_verified_backup,182,self
+src/services/historical_repair_service.py,HistoricalRepairService._missing_supplier_balances,194,"self, conn"
+src/services/historical_repair_service.py,HistoricalRepairService.preview_missing_supplier_balances,203,self
+src/services/historical_repair_service.py,HistoricalRepairService.apply_missing_supplier_balances,208,"self, balances: dict[int, int]"
+src/services/historical_repair_service.py,HistoricalRepairService.apply,224,"self, plan: HistoricalRepairPlan, *, reason: str"
+src/services/historical_repair_service.py,HistoricalRepairService.export,267,"plan: HistoricalRepairPlan, output_path"
+src/services/inventory_service.py,InventoryService.__init__,59,"self, db_path=None"
+src/services/inventory_service.py,InventoryService._apply_supplier_advances,63,"conn, supplier_id: int, batch_id: int | None, amount_cents: int"
+src/services/inventory_service.py,InventoryService._apply_customer_advances,103,"conn, customer_id: int, quote_id: int, amount_cents: int"
+src/services/inventory_service.py,InventoryService.preview_receipt_funds,143,"self, *, account_id, purchase_price_cents, quantity, supplier_id=None, supplier_name=None, selected_supplier_name=None"
+src/services/inventory_service.py,InventoryService.receive_batch,154,"self, *, product_id: int, purchase_price_cents: int, quantity: int, date: str, remark: str='', supplier_id: int | None=None, supplier_name: str | None=None, selected_supplier_name: str | None=None, sn_list: str='', settlement_mode: str='credit', account_id: int | None=None, request_key: str | None=None, expected_funds=None, confirm_negative=False"
+src/services/inventory_service.py,InventoryService.ship_quote,363,"self, quote_id: int, sn_list: str='', shipped_date: str | None=None, *, allocations: list[dict] | None=None, remark: str='', request_key: str | None=None"
+src/services/inventory_service.py,InventoryService.require_batch_deletable,589,"conn, batch_id: int"
+src/services/inventory_service.py,InventoryService.delete_batch,607,"self, batch_id: int, reason: str='用户删除批次'"
+src/services/ledger_posting_service.py,LedgerPostingService.validate_date,31,value: str
+src/services/ledger_posting_service.py,LedgerPostingService.require_enabled,38,"conn, entry_date: str"
+src/services/ledger_posting_service.py,LedgerPostingService.account_id,49,"conn, code: str"
+src/services/ledger_posting_service.py,LedgerPostingService.require_cash_account,56,"conn, account_id: int"
+src/services/ledger_posting_service.py,LedgerPostingService._prepare_lines,69,"cls, conn, lines"
+src/services/ledger_posting_service.py,LedgerPostingService.post,108,"cls, conn, *, entry_date: str, event_type: str, source_type: str, source_id: str | int | None, idempotency_key: str, lines: Iterable[dict[str, Any]], status: str='normal', reversal_of_id: int | None=None, supersedes_id: int | None=None, reason: str='', remark: str=''"
+src/services/ledger_posting_service.py,LedgerPostingService.reverse,162,"cls, conn, *, entry_id: int, entry_date: str, idempotency_key: str, source_type: str, source_id: str | int | None, reason: str"
+src/services/order_service.py,OrderService.__init__,33,"self, db_path=None"
+src/services/order_service.py,OrderService.create_quote,36,"self, *, batch_id: int, customer_id: int | None, quote_price_cents: int, quote_quantity: int, quote_date: str, remark: str='', tax_rate: float | None=None, purchase_tax_inclusive: bool=False, quote_tax_inclusive: bool=False, customer_name: str | None=None"
+src/services/order_service.py,OrderService.update_quote,87,"self, quote_id: int, *, batch_id: int, customer_id: int | None, quote_price_cents: int, quote_quantity: int, quote_date: str, remark: str='', paid: str='否', sn_list: str='', tax_rate: float | None=None, purchase_tax_inclusive: bool=False, quote_tax_inclusive: bool=False, customer_name: str | None=None"
+src/services/order_service.py,OrderService.transition,150,"self, quote_id: int, new_status: str, reason: str=''"
+src/services/order_service.py,OrderService.cancel_quote,184,"self, quote_id: int, reason: str=''"
+src/services/order_service.py,OrderService.delete_quote,187,"self, quote_id: int, reason: str"
+src/services/party_service.py,_clean_name,21,"name: str, label: str"
+src/services/party_service.py,CustomerService.__init__,29,"self, db_path=None"
+src/services/party_service.py,CustomerService.create,32,"self, *, name: str, wechat: str='', qq: str='', phone: str='', note: str='', default_tax_rate: float | None=None"
+src/services/party_service.py,CustomerService.resolve_for_quote,64,"conn, customer_id, name"
+src/services/party_service.py,CustomerService.update,84,"self, customer_id: int, *, name: str, wechat: str='', qq: str='', phone: str='', note: str='', default_tax_rate: float | None=None"
+src/services/party_service.py,CustomerService.delete,127,"self, customer_id: int, reason: str='用户删除客户'"
+src/services/party_service.py,SupplierService.__init__,144,"self, db_path=None"
+src/services/party_service.py,SupplierService.create,147,"self, *, name: str, wechat: str='', qq: str='', phone: str='', note: str='', **_ignored"
+src/services/party_service.py,SupplierService.create_in_connection,162,"conn, *, name, wechat='', qq='', phone='', note=''"
+src/services/party_service.py,SupplierService.resolve_for_receipt,184,"conn, name, supplier_id=None, selected_name=None, *, preview=False"
+src/services/party_service.py,SupplierService.update,212,"self, supplier_id: int, *, name: str, wechat: str='', qq: str='', phone: str='', note: str='', **_ignored"
+src/services/party_service.py,SupplierService.delete,253,"self, supplier_id: int, reason: str='用户删除供应商'"
+src/services/payment_service.py,PreviewChanged.__init__,72,"self, current"
+src/services/payment_service.py,_funds,77,"conn, account, amount, customer, original=None"
+src/services/payment_service.py,_plan,85,"conn, customer, owner_id, amount, quote_id=None"
+src/services/payment_service.py,_apply,109,"conn, payment_id, customer, rows"
+src/services/payment_service.py,PaymentService.__init__,127,"self, db_path=None"
+src/services/payment_service.py,PaymentService._preview,131,"conn, customer, owner_id, amount, pay_date, account_id, remark, quote_id=None"
+src/services/payment_service.py,PaymentService.preview_customer_payment,146,"self, customer_id, amount_cents, pay_date, *, account_id, remark='', quote_id=None"
+src/services/payment_service.py,PaymentService.preview_supplier_payment,151,"self, supplier_id, amount_cents, pay_date, *, account_id, remark=''"
+src/services/payment_service.py,PaymentService.preview_correction,156,"self, payment_id, amount_cents, pay_date, *, account_id"
+src/services/payment_service.py,PaymentService.payment_detail,166,"self, payment_id"
+src/services/payment_service.py,PaymentService.receive_customer_payment,169,"self, customer_id: int, amount_cents: int, pay_date: str, method: str='', remark: str='', *, account_id: int | None=None, supersedes_id: int | None=None, request_key: str | None=None, expected_preview: PaymentPreview | None=None"
+src/services/payment_service.py,PaymentService.record_supplier_payment,256,"self, supplier_id: int, amount_cents: int, pay_date: str, method: str='', remark: str='', *, account_id: int | None=None, supersedes_id: int | None=None, request_key: str | None=None, expected_preview: PaymentPreview | None=None, confirm_negative: bool=False"
+src/services/payment_service.py,PaymentService._reversible,346,"conn, payment_id"
+src/services/payment_service.py,PaymentService._void_in_transaction,368,"self, conn, payment_id: int, reason: str, reversal_date: str"
+src/services/payment_service.py,PaymentService.void_payment,447,"self, payment_id: int, reason: str, *, reversal_date: str | None=None"
+src/services/payment_service.py,PaymentService.correct_payment,463,"self, payment_id: int, *, amount_cents: int, pay_date: str, method: str='', account_id: int | None=None, remark: str, reason: str, expected_funds: FundsImpact | None=None, confirm_negative: bool=False"
+src/services/product_service.py,ProductService.__init__,26,"self, db_path=None"
+src/services/product_service.py,ProductService._series,30,value: str
+src/services/product_service.py,ProductService.create,36,"self, *, series: str, cpu: str='', ram: str='', storage: str='', gpu: str='', screen: str='', note: str=''"
+src/services/product_service.py,ProductService.update,63,"self, product_id: int, *, series: str, cpu: str='', ram: str='', storage: str='', gpu: str='', screen: str='', note: str=''"
+src/services/product_service.py,ProductService.delete,103,"self, product_id: int, reason: str='用户删除机型'"
+src/services/reconciliation_service.py,ReconciliationReport.is_clean,29,self
+src/services/reconciliation_service.py,ReconciliationReport.format_text,32,self
+src/services/reconciliation_service.py,ReconciliationService.__init__,62,"self, db_path=None"
+src/services/reconciliation_service.py,ReconciliationService.run,65,"self, *, conn=None"
+src/services/return_service.py,ReturnService.__init__,49,"self, db_path=None"
+src/services/return_service.py,ReturnService._validate_quantity,53,quantity: int
+src/services/return_service.py,ReturnService._unallocate_customer_receipts,58,"conn, quote_id: int, amount_cents: int"
+src/services/return_service.py,ReturnService._unallocate_supplier_payments,82,"conn, batch_id: int, amount_cents: int"
+src/services/return_service.py,ReturnService._allocate_refund_sources,105,"conn, sources: list[dict[str, int]], amount_cents: int, *, sales_return_id: int | None=None, purchase_return_id: int | None=None"
+src/services/return_service.py,ReturnService._prepare_sale_return,130,"self, conn, quote_id: int, *, quantity: int, restock: bool, refund_account_id: int | None, cash_refund_cents: int, restock_allocations: list[dict] | None"
+src/services/return_service.py,ReturnService.preview_sale_return,244,"self, quote_id: int, **kwargs"
+src/services/return_service.py,ReturnService.return_sale,252,"self, quote_id: int, *, quantity: int, return_date: str, restock: bool, reason: str, refund_account_id: int | None=None, cash_refund_cents: int=0, restock_allocations: list[dict] | None=None, operation_id: str | None=None, expected_funds=None, confirm_negative=False"
+src/services/return_service.py,ReturnService.return_purchase,433,"self, batch_id: int, *, quantity: int, return_date: str, reason: str, refund_account_id: int | None=None, cash_refund_cents: int=0, operation_id: str | None=None"
+src/services/search_service.py,search,5,"db_path, keyword, *, readonly=False"
+src/services/search_service.py,result_page,9,"items, keyword, limit, order=None"
+src/ui/background_tasks.py,_Worker.__init__,20,"self, work: Callable[[], object], failure_code"
+src/ui/background_tasks.py,_Worker.run,27,self
+src/ui/background_tasks.py,_CallbackProxy.__init__,37,"self, parent, on_success, on_failure"
+src/ui/background_tasks.py,_CallbackProxy.succeed,44,"self, value"
+src/ui/background_tasks.py,_CallbackProxy.fail,48,"self, message"
+src/ui/background_tasks.py,start_background_task,52,"owner, key: str, work, on_success, on_failure"
+src/ui/background_tasks.py,has_background_tasks,81,owner
+src/ui/background_tasks.py,write_text_atomically,85,"path, text: str"
+src/ui/controls.py,DraftDialog.snapshot,11,self
+src/ui/controls.py,DraftDialog.showEvent,19,"self, event"
+src/ui/controls.py,DraftDialog.reject,24,self
+src/ui/controls.py,setup_tables,35,main
+src/ui/controls.py,Keys.__init__,89,"self, main"
+src/ui/controls.py,Keys.eventFilter,94,"self, obj, event"
+src/ui/controls.py,Keys.new,158,"self, obj"
+src/ui/customer_tab.py,CustomerTab.__init__,28,"self, main_window, parent=None"
+src/ui/customer_tab.py,CustomerTab._build_ui,42,self
+src/ui/customer_tab.py,CustomerTab.refresh_customer_list,93,self
+src/ui/customer_tab.py,CustomerTab.on_add_customer,110,self
+src/ui/customer_tab.py,CustomerTab.on_customer_cell_clicked,125,"self, row, col"
+src/ui/customer_tab.py,CustomerTab.on_edit_customer_from_table,167,self
+src/ui/customer_tab.py,CustomerTab.on_delete_customer,198,self
+src/ui/daily_flow.py,_source,31,row
+src/ui/daily_flow.py,_related,36,row
+src/ui/daily_flow.py,_amount,46,"value, excel"
+src/ui/daily_flow.py,_record,50,"row, excel=False"
+src/ui/daily_flow.py,_summary_rows,59,"report, excel=False"
+src/ui/daily_flow.py,export_day,66,"report, path"
+src/ui/daily_flow.py,show_voucher,105,"parent, path, entry_id"
+src/ui/daily_flow.py,DailyFlow.__init__,148,"self, parent=None, db_path=None, *, readonly=False"
+src/ui/daily_flow.py,DailyFlow.sort_rows,241,"self, sort"
+src/ui/daily_flow.py,DailyFlow.start_changed,246,"self, day"
+src/ui/daily_flow.py,DailyFlow.single,252,"self, day"
+src/ui/daily_flow.py,DailyFlow.go_back,258,self
+src/ui/daily_flow.py,DailyFlow.refresh_here,273,self
+src/ui/daily_flow.py,DailyFlow.reload,282,self
+src/ui/daily_flow.py,DailyFlow.reset,310,self
+src/ui/daily_flow.py,DailyFlow.pick_kind,315,"self, index, column"
+src/ui/daily_flow.py,DailyFlow.apply_filter,319,self
+src/ui/daily_flow.py,DailyFlow.goto,347,"self, page"
+src/ui/daily_flow.py,DailyFlow.selected,363,self
+src/ui/daily_flow.py,DailyFlow.locate,370,self
+src/ui/daily_flow.py,DailyFlow.open_row,396,"self, *_"
+src/ui/daily_flow.py,DailyFlow.reconcile,407,self
+src/ui/daily_flow.py,DailyFlow.save,414,self
+src/ui/data_center.py,_label,26,text
+src/ui/data_center.py,_buttons,35,"layout, *actions"
+src/ui/data_center.py,_table,46,headers
+src/ui/data_center.py,_fill,61,"table, rows"
+src/ui/data_center.py,_history,71,"parent, path, entry_id=None"
+src/ui/data_center.py,_open_folder,85,path
+src/ui/data_center.py,_save_copy,90,"parent, path, readonly"
+src/ui/data_center.py,RestoreComparison.__init__,120,"self, parent, prepared, *, recovery=False"
+src/ui/data_center.py,DataCenter.__init__,181,"self, parent, db_path, *, status=None, readonly=False, recovery=False"
+src/ui/data_center.py,DataCenter._page,203,"self, title"
+src/ui/data_center.py,DataCenter._current,208,self
+src/ui/data_center.py,DataCenter._daily,251,self
+src/ui/data_center.py,DataCenter._review,255,self
+src/ui/data_center.py,DataCenter._show_status,259,self
+src/ui/data_center.py,DataCenter._backup,274,self
+src/ui/data_center.py,DataCenter._candidates,278,self
+src/ui/data_center.py,DataCenter._locate,289,self
+src/ui/data_center.py,DataCenter._detect,295,self
+src/ui/data_center.py,DataCenter._timeline,302,self
+src/ui/data_center.py,DataCenter._load_history,317,self
+src/ui/data_center.py,DataCenter._loaded,329,"self, records"
+src/ui/data_center.py,DataCenter._invalidate,335,"self, changed"
+src/ui/data_center.py,DataCenter._selection,342,self
+src/ui/data_center.py,DataCenter._selected,348,self
+src/ui/data_center.py,DataCenter._check_file,355,self
+src/ui/data_center.py,DataCenter._choose,373,self
+src/ui/data_center.py,DataCenter._external,379,self
+src/ui/data_center.py,DataCenter.done,386,"self, result"
+src/ui/diagnostic_dialog.py,export_dialog,13,"parent=None, days=7, current_only=False, focus_error=None, symptom=None"
+src/ui/diagnostic_dialog.py,error_dialog,47,"parent, title, message, identity"
+src/ui/diagnostic_dialog.py,viewer,65,parent
+src/ui/diagnostic_dialog.py,tracked,133,"name, *, query=False"
+src/ui/diagnostic_dialog.py,refreshed,162,fn
+src/ui/dialogs.py,_parse_tax_rate,44,combo
+src/ui/dialogs.py,ShipmentDialog.__init__,63,"self, parent=None, quote=None, batches=None, *, db_path=None"
+src/ui/dialogs.py,ShipmentDialog._sync_quantity_from_sns,161,self
+src/ui/dialogs.py,ShipmentDialog._feedback,170,"self, summary, errors"
+src/ui/dialogs.py,ShipmentDialog._inspect_allocations,175,self
+src/ui/dialogs.py,ShipmentDialog._update_allocation_summary,191,self
+src/ui/dialogs.py,ShipmentDialog._consume_paste_input,200,self
+src/ui/dialogs.py,ShipmentDialog._consume_scan_input,204,self
+src/ui/dialogs.py,ShipmentDialog._consume_scans,213,"self, raw"
+src/ui/dialogs.py,ShipmentDialog._validate_and_accept,248,self
+src/ui/dialogs.py,ShipmentDialog._allocations,265,self
+src/ui/dialogs.py,ShipmentDialog.get_data,277,self
+src/ui/dialogs.py,SNLifecycleDialog.__init__,287,"self, parent=None, *, db_path=None"
+src/ui/dialogs.py,SNLifecycleDialog._show_batch,318,"self, batch_id: int"
+src/ui/dialogs.py,SNLifecycleDialog._show_quote,322,"self, quote_id: int"
+src/ui/dialogs.py,SNLifecycleDialog._query,326,self
+src/ui/dialogs.py,PaymentDialog.__init__,367,"self, parent=None, title='收款', pay_type='receivable', quote=None, preview_pending=None"
+src/ui/dialogs.py,PaymentDialog._validate_and_accept,423,self
+src/ui/dialogs.py,PaymentDialog.get_data,434,self
+src/ui/dialogs.py,PaymentEditDialog.__init__,447,"self, parent=None, payment=None"
+src/ui/dialogs.py,PaymentEditDialog.get_data,499,self
+src/ui/dialogs.py,StatementDialog.__init__,512,"self, parent=None"
+src/ui/dialogs.py,StatementDialog._open_quote,572,self
+src/ui/dialogs.py,StatementDialog._query,578,self
+src/ui/dialogs.py,StatementDialog._export_excel,652,self
+src/ui/dialogs.py,export_statement_to_excel,664,"records, customer_name, current='', period=''"
+src/ui/dialogs.py,ProductEditDialog.__init__,759,"self, parent=None, product=None"
+src/ui/dialogs.py,ProductEditDialog._validate_and_accept,797,self
+src/ui/dialogs.py,ProductEditDialog.get_data,803,self
+src/ui/dialogs.py,CustomerDialog.__init__,823,"self, parent=None, customer=None"
+src/ui/dialogs.py,CustomerDialog.get_data,875,self
+src/ui/dialogs.py,QuoteEditDialog.__init__,890,"self, parent=None, quote=None, batch_id=None, customer_id=None"
+src/ui/dialogs.py,QuoteEditDialog._load_customers,993,self
+src/ui/dialogs.py,QuoteEditDialog._validate_and_accept,996,self
+src/ui/dialogs.py,QuoteEditDialog.get_data,1006,self
+src/ui/dialogs.py,OperationLogDialog.__init__,1028,"self, parent=None"
+src/ui/dialogs.py,OperationLogDialog.load_logs,1061,self
+src/ui/display_labels.py,event_label,24,kind
+src/ui/display_labels.py,_has_id,68,value: object
+src/ui/display_labels.py,format_source_label,72,"source_type: str | None, source_id: object=None"
+src/ui/display_labels.py,format_operation_object,86,"table_name: str | None, record_id: object=None"
+src/ui/document_submission.py,submit_document,15,"parent, write, *args, check_history=False, **kwargs"
+src/ui/document_submission.py,refresh_saved_document,54,"parent, refresh"
+src/ui/document_submission.py,guarded_action,72,action
+src/ui/finance_dialogs.py,_restore_last_account,43,combo: QComboBox
+src/ui/finance_dialogs.py,_remember_account,53,combo: QComboBox
+src/ui/finance_dialogs.py,_money_spin,62,"*, allow_negative=False"
+src/ui/finance_dialogs.py,AmountDialog.accept,67,self
+src/ui/finance_dialogs.py,BatchDialog.__init__,78,"self, parent=None, *, db_path=None, submit=None"
+src/ui/finance_dialogs.py,BatchDialog._next_sn,155,self
+src/ui/finance_dialogs.py,BatchDialog._check_sns,160,self
+src/ui/finance_dialogs.py,BatchDialog._select_supplier,166,"self, index"
+src/ui/finance_dialogs.py,BatchDialog._edit_supplier,175,"self, text"
+src/ui/finance_dialogs.py,BatchDialog._update_supplier_hint,181,self
+src/ui/finance_dialogs.py,BatchDialog._sync_account,187,self
+src/ui/finance_dialogs.py,BatchDialog._accept,191,self
+src/ui/finance_dialogs.py,BatchDialog.get_data,253,self
+src/ui/finance_dialogs.py,FinanceSetupDialog.__init__,274,"self, parent=None, *, db_path=None"
+src/ui/finance_dialogs.py,FinanceSetupDialog.get_data,309,self
+src/ui/finance_dialogs.py,ManualEntryDialog.__init__,330,"self, kind: str, parent=None, *, db_path=None"
+src/ui/finance_dialogs.py,ManualEntryDialog.get_data,373,self
+src/ui/finance_dialogs.py,TransferDialog.__init__,388,"self, parent=None, *, db_path=None"
+src/ui/finance_dialogs.py,TransferDialog.get_data,418,self
+src/ui/finance_dialogs.py,AdjustmentDialog.__init__,430,"self, parent=None, *, db_path=None, reconcile=False"
+src/ui/finance_dialogs.py,AdjustmentDialog._accept,456,self
+src/ui/finance_dialogs.py,AdjustmentDialog.get_data,462,self
+src/ui/finance_dialogs.py,ReturnDialog.__init__,473,"self, title: str, parent=None, *, max_quantity=1, db_path=None, allow_restock=False, allocations=None, original_quantity=None, preview_callback=None"
+src/ui/finance_dialogs.py,ReturnDialog._accept,558,self
+src/ui/finance_dialogs.py,ReturnDialog._complete_return_scan,604,self
+src/ui/finance_dialogs.py,ReturnDialog._match_return_sns,610,self
+src/ui/finance_dialogs.py,ReturnDialog._preview,646,self
+src/ui/finance_dialogs.py,ReturnDialog.get_data,676,self
+src/ui/finance_dialogs.py,ReturnDialog._return_allocations,687,self
+src/ui/finance_tab.py,_entry_status,63,status
+src/ui/finance_tab.py,FinanceTab.__init__,71,"self, parent=None, *, db_path=None"
+src/ui/finance_tab.py,FinanceTab._table,80,headers
+src/ui/finance_tab.py,FinanceTab._build_ui,90,self
+src/ui/finance_tab.py,FinanceTab._build_dashboard_page,121,self
+src/ui/finance_tab.py,FinanceTab._build_daily_page,172,self
+src/ui/finance_tab.py,FinanceTab._build_counterparty_page,216,self
+src/ui/finance_tab.py,FinanceTab._build_profit_page,262,self
+src/ui/finance_tab.py,FinanceTab._build_audit_page,297,self
+src/ui/finance_tab.py,FinanceTab.refresh,349,self
+src/ui/finance_tab.py,FinanceTab._dashboard_range,367,self
+src/ui/finance_tab.py,FinanceTab._refresh_dashboard,374,self
+src/ui/finance_tab.py,FinanceTab._refresh_accounts,387,self
+src/ui/finance_tab.py,FinanceTab._refresh_daily,404,self
+src/ui/finance_tab.py,FinanceTab._refresh_counterparties,412,self
+src/ui/finance_tab.py,FinanceTab._refresh_profit,444,self
+src/ui/finance_tab.py,FinanceTab._refresh_audit,483,self
+src/ui/finance_tab.py,FinanceTab._fill_entry_table,495,"self, table, rows, *, audit"
+src/ui/finance_tab.py,FinanceTab._setup_finance,523,self
+src/ui/finance_tab.py,FinanceTab._post_form,542,"self, dialog, kind, message"
+src/ui/finance_tab.py,FinanceTab._manual_entry,581,"self, kind"
+src/ui/finance_tab.py,FinanceTab._transfer,584,self
+src/ui/finance_tab.py,FinanceTab._adjust,587,"self, reconcile"
+src/ui/finance_tab.py,FinanceTab._add_account,591,self
+src/ui/finance_tab.py,FinanceTab._toggle_account,602,self
+src/ui/finance_tab.py,FinanceTab._add_category,621,self
+src/ui/finance_tab.py,FinanceTab._toggle_category,639,self
+src/ui/finance_tab.py,FinanceTab._choose_party,665,"self, customer"
+src/ui/finance_tab.py,FinanceTab._receive,678,"self, customer_id"
+src/ui/finance_tab.py,FinanceTab._pay,683,"self, supplier_id"
+src/ui/finance_tab.py,FinanceTab._selected_entry_id,687,self
+src/ui/finance_tab.py,FinanceTab._show_entry_detail,698,"self, table=None"
+src/ui/finance_tab.py,FinanceTab._void_selected_entry,796,self
+src/ui/finance_tab.py,FinanceTab._correct_selected_payment,815,self
+src/ui/finance_tab.py,FinanceTab._export_excel,834,self
+src/ui/finance_tab.py,FinanceTab._changed,855,"self, message, *, saved_document=False"
+src/ui/finance_tab.py,FinanceTab._refresh_related_views,865,self
+src/ui/inputs.py,MoneyEdit.__init__,10,"self, *, allow_negative=False"
+src/ui/inputs.py,MoneyEdit.setValue,16,"self, value"
+src/ui/inputs.py,MoneyEdit.value,19,self
+src/ui/inputs.py,MoneyEdit.check,26,"self, *, positive=False"
+src/ui/inputs.py,MoneyEdit.focusInEvent,38,"self, event"
+src/ui/inputs.py,_InputGuard.eventFilter,44,"self, obj, event"
+src/ui/inputs.py,guard_inputs,55,"form, *scanners"
+src/ui/inputs.py,fill_customers,67,"combo, customers"
+src/ui/inputs.py,selected_customer,88,combo
+src/ui/payment_flow.py,money,25,value
+src/ui/payment_flow.py,parse_amount,29,text
+src/ui/payment_flow.py,_impact_text,39,funds
+src/ui/payment_flow.py,confirm_negative,45,"parent, funds"
+src/ui/payment_flow.py,check_spending,62,"parent, impact, *, adjustment=False"
+src/ui/payment_flow.py,_summary,77,preview
+src/ui/payment_flow.py,PaymentDialog.__init__,86,"self, parent, service, *, customer, owner_id, quote_id=None, payment=None"
+src/ui/payment_flow.py,PaymentDialog.invalidate,162,self
+src/ui/payment_flow.py,PaymentDialog.calculate,171,self
+src/ui/payment_flow.py,PaymentDialog.commit,218,self
+src/ui/payment_flow.py,receipt_text,272,detail
+src/ui/payment_flow.py,document_picker,307,"parent, layout, db_path"
+src/ui/payment_flow.py,show_receipt,346,"parent, service, payment_id, *, saved=False, party=None"
+src/ui/payment_flow.py,run_payment,396,"parent, service, refresh, **kwargs"
+src/ui/product_tab.py,ProductTab.__init__,20,"self, main_window, parent=None"
+src/ui/product_tab.py,ProductTab._build_ui,36,self
+src/ui/product_tab.py,ProductTab.refresh_product_list,74,"self, keyword=None, *, search_only=False"
+src/ui/product_tab.py,ProductTab.on_search,113,"self, text"
+src/ui/product_tab.py,ProductTab.on_product_selected,116,self
+src/ui/product_tab.py,ProductTab.on_add_product,140,self
+src/ui/product_tab.py,ProductTab.on_edit_product,155,self
+src/ui/product_tab.py,ProductTab.on_delete_product,185,self
+src/ui/quote_panel.py,QuotePanel.__init__,43,"self, parent=None"
+src/ui/quote_panel.py,QuotePanel.setup_ui,60,self
+src/ui/quote_panel.py,QuotePanel.allow_discard,194,self
+src/ui/quote_panel.py,QuotePanel.reset_form,208,self
+src/ui/quote_panel.py,QuotePanel.clear_product,222,self
+src/ui/quote_panel.py,QuotePanel.load_product,228,"self, product_id, series, cpu, ram, storage, gpu, screen, note"
+src/ui/quote_panel.py,QuotePanel.refresh,245,self
+src/ui/quote_panel.py,QuotePanel.ship_saved,281,self
+src/ui/quote_panel.py,QuotePanel.sync_saved,295,self
+src/ui/quote_panel.py,QuotePanel._show_saved_quote,302,self
+src/ui/quote_panel.py,QuotePanel._new_quote,315,self
+src/ui/quote_panel.py,QuotePanel._signature,327,self
+src/ui/quote_panel.py,QuotePanel._update_quote_actions,335,self
+src/ui/quote_panel.py,QuotePanel._on_customer_changed,349,self
+src/ui/quote_panel.py,QuotePanel.on_add_batch,363,self
+src/ui/quote_panel.py,QuotePanel.receive_for,370,"self, product_id, supplier_id=None"
+src/ui/quote_panel.py,QuotePanel._receive_once,380,"self, product_id, supplier_id"
+src/ui/quote_panel.py,QuotePanel.on_return_batch,419,self
+src/ui/quote_panel.py,QuotePanel.on_delete_batch,459,self
+src/ui/quote_panel.py,QuotePanel.on_view_movements,482,self
+src/ui/quote_panel.py,QuotePanel.on_quote_and_copy,522,self
+src/ui/quote_panel.py,QuotePanel.on_quote_image,525,self
+src/ui/quote_panel.py,QuotePanel._save_and_output,528,"self, image"
+src/ui/quote_panel.py,QuotePanel._validate_quote,601,self
+src/ui/quote_panel.py,QuotePanel._format_quote_text,634,"self, product, quote_price, customer_name, quote_quantity=1"
+src/ui/record_tab.py,RecordTab.__init__,54,"self, main_window, parent=None"
+src/ui/record_tab.py,RecordTab._build_ui,75,self
+src/ui/record_tab.py,RecordTab._schedule_search_refresh,201,self
+src/ui/record_tab.py,RecordTab._refresh_debounced_search,204,self
+src/ui/record_tab.py,RecordTab._change_page,207,"self, offset"
+src/ui/record_tab.py,RecordTab._filters,213,self
+src/ui/record_tab.py,RecordTab.refresh_records,219,"self, *, skip_if_unchanged=False, page=None"
+src/ui/record_tab.py,RecordTab._show_summary,336,"self, totals"
+src/ui/record_tab.py,RecordTab._update_action_states,344,self
+src/ui/record_tab.py,RecordTab.on_edit_quote,408,self
+src/ui/record_tab.py,RecordTab.on_delete_quote,444,self
+src/ui/record_tab.py,RecordTab.on_confirm_quote,468,self
+src/ui/record_tab.py,RecordTab.on_ship_quote,495,self
+src/ui/record_tab.py,RecordTab.ship_by_id,503,"self, quote_id"
+src/ui/record_tab.py,RecordTab.on_receive_payment,550,self
+src/ui/record_tab.py,RecordTab.on_return_sale,575,self
+src/ui/record_tab.py,RecordTab.on_shipment_detail,639,self
+src/ui/record_tab.py,RecordTab.on_sn_lifecycle,675,self
+src/ui/record_tab.py,RecordTab.on_cancel_quote,678,self
+src/ui/record_tab.py,RecordTab.on_follow_up,707,self
+src/ui/record_tab.py,RecordTab.on_monthly_report,729,self
+src/ui/record_tab.py,RecordTab.on_broadcast,752,self
+src/ui/record_tab.py,RecordTab.on_export_records_excel,822,self
+src/ui/record_tab.py,RecordTab._finish_quote_export,844,"self, output"
+src/ui/record_tab.py,RecordTab._fail_quote_export,849,"self, message"
+src/ui/record_tab.py,RecordTab.on_export_excel,855,self
+src/ui/record_tab.py,RecordTab.on_shipment_flow,864,self
+src/ui/repair_center.py,_prior_values,15,"kind, raw"
+src/ui/repair_center.py,RepairCenter.__init__,23,"self, parent, path, plan"
+src/ui/repair_center.py,RepairCenter._display,66,"self, plan"
+src/ui/repair_center.py,RepairCenter._selected,82,self
+src/ui/repair_center.py,RepairCenter._tab_changed,90,"self, index"
+src/ui/repair_center.py,RepairCenter._refresh,101,self
+src/ui/repair_center.py,RepairCenter._export,112,self
+src/ui/repair_center.py,RepairCenter._confirm,124,self
+src/ui/search.py,action_list,15,"kind, data"
+src/ui/search.py,summary,37,"kind, d"
+src/ui/search.py,fill_hits,54,"table, hits"
+src/ui/search.py,listing,64,
+src/ui/search.py,SearchWindow.__init__,73,"self, parent, path=None, *, readonly=False, dispatch=None, detail_only=False"
+src/ui/search.py,SearchWindow.eventFilter,166,"self, obj, event"
+src/ui/search.py,SearchWindow.reject,179,self
+src/ui/search.py,SearchWindow.done,185,"self, result"
+src/ui/search.py,SearchWindow.showEvent,190,"self, event"
+src/ui/search.py,SearchWindow.previous,195,self
+src/ui/search.py,SearchWindow.enter,205,self
+src/ui/search.py,SearchWindow.schedule,213,self
+src/ui/search.py,SearchWindow.query,224,self
+src/ui/search.py,SearchWindow.sort_results,250,"self, sort"
+src/ui/search.py,SearchWindow.load_more,254,self
+src/ui/search.py,SearchWindow.render,258,self
+src/ui/search.py,SearchWindow.select,276,self
+src/ui/search.py,SearchWindow.refresh_detail,282,self
+src/ui/search.py,SearchWindow.follow,294,self
+src/ui/search.py,SearchWindow.open_link,300,self
+src/ui/search.py,SearchWindow.filter_pending,317,self
+src/ui/search.py,SearchWindow.clear_detail,322,self
+src/ui/search.py,SearchWindow.context_actions,341,self
+src/ui/search.py,SearchWindow.run,345,"self, label"
+src/ui/search.py,SearchWindow.display,349,"self, hit"
+src/ui/search.py,show_detail,402,"parent, kind, number, path=None"
+src/ui/startup_recovery.py,repair_preview,31,"path, balances"
+src/ui/startup_recovery.py,confirm_supplier_balance_repair,40,"parent, balances: dict[int, int]"
+src/ui/startup_recovery.py,offer_restart,50,"parent, message"
+src/ui/startup_recovery.py,restore_backup_interactively,56,"parent, file_path, db_path, *, backup_format='sqlite'"
+src/ui/startup_recovery.py,review_and_repair,91,"parent, plan, *, quick_supplier=False"
+src/ui/startup_recovery.py,StartupHistory.__init__,135,"self, db_path, parent=None"
+src/ui/startup_recovery.py,StartupHistory._select_view,173,self
+src/ui/startup_recovery.py,StartupHistory.search,177,self
+src/ui/startup_recovery.py,StartupHistory._go,186,"self, page"
+src/ui/startup_recovery.py,StartupRecoveryWindow.__init__,220,"self, assessment, parent=None"
+src/ui/startup_recovery.py,StartupRecoveryWindow.search_history,275,self
+src/ui/startup_recovery.py,StartupRecoveryWindow.done,283,"self, result"
+src/ui/startup_recovery.py,StartupRecoveryWindow._display,289,"self, assessment"
+src/ui/startup_recovery.py,StartupRecoveryWindow._copy_details,356,self
+src/ui/startup_recovery.py,StartupRecoveryWindow._export_diagnostics,359,self
+src/ui/startup_recovery.py,StartupRecoveryWindow._recheck,362,self
+src/ui/startup_recovery.py,StartupRecoveryWindow._review,370,self
+src/ui/startup_recovery.py,StartupRecoveryWindow._repair,374,self
+src/ui/startup_recovery.py,StartupRecoveryWindow._restore,379,self
+src/ui/startup_source.py,_candidate_paths,21,target
+src/ui/startup_source.py,candidates,31,target
+src/ui/startup_source.py,_legacy_signature,42,target
+src/ui/startup_source.py,select_trial_backup,58,
+src/ui/startup_source.py,select_source,78,
+src/ui/supplier_tab.py,SupplierTab.__init__,25,"self, main_window, parent=None"
+src/ui/supplier_tab.py,SupplierTab._build_ui,39,self
+src/ui/supplier_tab.py,SupplierTab.on_supplier_cell_clicked,89,"self, row, col"
+src/ui/supplier_tab.py,SupplierTab.refresh_supplier_list,127,self
+src/ui/supplier_tab.py,SupplierTab.on_add_supplier,144,self
+src/ui/supplier_tab.py,SupplierTab.on_edit_supplier_from_table,160,self
+src/ui/supplier_tab.py,SupplierTab.on_delete_supplier,191,self
+src/ui/tables.py,preset,12,period
+src/ui/tables.py,dates,24,"layout, first, last, callback"
+src/ui/tables.py,key_at,40,"table, row=None"
+src/ui/tables.py,restore_key,47,"table, key, column=0"
+src/ui/tables.py,position,58,table
+src/ui/tables.py,restore_position,63,"table, state"
+src/ui/tables.py,copy_selection,71,"table, row=False"
+src/ui/tables.py,OriginalOrder.__lt__,82,"self, other"
+src/ui/tables.py,Browse.__init__,88,"self, table, name, detail=None, actions=None, *, sort=None, locked=(), find=None"
+src/ui/tables.py,Browse.copy_mode,152,"self, row"
+src/ui/tables.py,Browse.state,155,self
+src/ui/tables.py,Browse.save,162,"self, *_"
+src/ui/tables.py,Browse.apply,166,"self, state"
+src/ui/tables.py,Browse.reset,196,self
+src/ui/tables.py,Browse.clicked,215,"self, col"
+src/ui/tables.py,Browse.order,220,self
+src/ui/tables.py,Browse.prepare,234,self
+src/ui/tables.py,Browse.columns,271,"self, point"
+src/ui/tables.py,Browse.show,284,"self, col, show"
+src/ui/tables.py,Browse.open,293,self
+src/ui/tables.py,Browse.filter,306,"self, period=None"
+src/ui/tables.py,Browse.lookup,321,self
+src/ui/tables.py,Browse.menu,330,"self, point"
+src/ui/utils.py,NumericTableWidgetItem.__init__,19,"self, text, value"
+src/ui/utils.py,NumericTableWidgetItem.__lt__,23,"self, other"
+src/ui/utils.py,refreshing_table,30,"table, key_column=None"
+src/ui/utils.py,_validate_date,76,date_str
+src/ui/utils.py,_write_crash_log,90,"exc_type, exc_value, exc_tb"
+src/ui/utils.py,_global_excepthook,117,"exc_type, exc_value, exc_tb"
+src/ui/utils.py,party_summary,131,"row, customer=True"
+src/ui/workflow.py,statement,13,"parent, owner"
+src/ui/workflow.py,saved_choice,25,"parent, title, text, actions"
+src/ui/workflow.py,after_ship,37,"tab, number, message"
+src/ui/workflow.py,after_receipt,52,"panel, saved"
+src/ui/workflow.py,choose_model,71,parent
+src/ui/workflow.py,output_quote,84,"panel, data, image"
+src/ui/workflow.py,remember,98,main
+src/ui/workflow.py,resume,104,main
+src/ui/workflow.py,dispatch,140,"main, dialog, hit, label"
+src/utils/excel_export.py,_save_workbook_atomically,15,"workbook, output_path"
+src/utils/excel_export.py,export_quotes_to_excel,28,"quotes, output_path=None"
+src/utils/excel_export.py,export_finance_to_excel,158,"output_path, *, date_from: str, date_to: str, db_path=None"
+src/utils/follow_up.py,get_stale_quotes,15,"stale_days=3, db_path=None"
+src/utils/follow_up.py,format_reminder_text,45,stale_quotes
+src/utils/image_gen.py,_get_font,22,"size=24, bold=False"
+src/utils/image_gen.py,generate_quote_image,39,"products, output_path=None, rows_per_page=20"
+src/utils/image_gen.py,generate_single_quote_card,166,"series, cpu, ram, storage, gpu, screen, note, customer_name='', quote_price='', output_path=None, quote_quantity=0, total_price=''"
+src/utils/json_export.py,export_all_to_json,24,"output_path=None, db_path=None"
+src/utils/json_export.py,_money_cents,48,"record: dict[str, Any], cents_key: str, yuan_key: str"
+src/utils/json_export.py,_remap,57,"value, mapping"
+src/utils/json_export.py,read_json_backup,65,json_path
+src/utils/json_export.py,populate_json_database,101,"conn, document"
+src/utils/json_export.py,import_from_json,391,"json_path, db_path=None"
+src/utils/json_export.py,validate_json_file,401,json_path
+src/utils/matching.py,initials,7,text
+src/utils/matching.py,rank,14,"keyword, *values"
+src/utils/matching.py,register_match,28,conn
+src/utils/money.py,yuan_to_cents,8,"value: int | float | str | Decimal, *, strict: bool=False"
+src/utils/money.py,cents_to_decimal,17,value: int | None
+src/utils/money.py,cents_to_yuan,21,value: int | None
+src/utils/money.py,format_yuan,26,"value: int | None, *, decimals: int | None=None"
+src/utils/monthly_report.py,get_monthly_report,12,"year=None, month=None, db_path=None"
+src/utils/monthly_report.py,format_report_text,53,report
+src/utils/price_diff.py,_normalize_key,17,"series, cpu, ram, storage, gpu"
+src/utils/price_diff.py,save_snapshot,31,"products, import_date=None, db_path=None"
+src/utils/price_diff.py,get_latest_snapshot,65,"before_date=None, db_path=None"
+src/utils/price_diff.py,get_all_snapshots,76,db_path=None
+src/utils/price_diff.py,diff_snapshots,81,"old_snapshot, new_items"
+src/utils/quote_assist.py,get_quote_history,17,"series='', cpu='', ram='', storage='', gpu='', db_path=None"
+src/utils/quote_assist.py,get_customer_price_history,61,"customer_name, series='', db_path=None"
+src/utils/quote_assist.py,suggest_price,80,"series, cpu='', ram='', storage='', gpu='', purchase_price=0, customer_name=''"
+src/utils/quote_profit.py,quote_profit,5,quote
+src/utils/quote_profit.py,summarize_quotes,22,quotes
+src/utils/remote_diagnose.py,search_diagnose,179,keyword
+src/utils/remote_diagnose.py,get_diagnose_tree,202,key
+src/utils/remote_diagnose.py,get_all_diagnose_keys,215,
+src/utils/remote_diagnose.py,generate_diagnose_report,220,"key, selected_options, custom_notes=''"
+src/utils/shipment_flow.py,parse_sn_input,16,"raw_text, *, deduplicate=True"
+src/utils/shipment_flow.py,validate_sn,45,sn
+src/utils/shipment_flow.py,validate_sn_list,66,"sn_list, expected_count=None"
+src/utils/shipment_flow.py,check_sn_duplicates,116,"sn_list, existing_sn_text=''"
+src/utils/shipment_flow.py,inspect_sns,158,"raw, expected=None, *, optional=False, legacy=(), check_count=True"
+src/utils/shipment_flow.py,check_draft,182,"raw, expected=None"
+src/utils/shipment_flow.py,generate_shipment_receipt,186,"quote, sn_list, batch_info=None"
+src/utils/tax.py,calc_tax_adjusted_profit_cents,8,"purchase_price_cents: int, quote_price_cents: int, quantity: int, tax_rate: float | None, purchase_tax_inclusive: bool, quote_tax_inclusive: bool"
+src/utils/word_parser.py,parse_word_pricelist,34,filepath
+src/utils/word_parser.py,extract_text_from_docx,78,doc
+src/utils/word_parser.py,extract_text_from_xml,109,filepath
+src/utils/word_parser.py,_is_tail_fragment,167,text
+src/utils/word_parser.py,_split_by_prefix,189,text
+src/utils/word_parser.py,_parse_single_record,232,text
+src/utils/word_parser.py,preview_parse,375,filepath
