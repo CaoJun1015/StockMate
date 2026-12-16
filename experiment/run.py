@@ -126,10 +126,19 @@ def suite(work):
         result = unittest.TextTestRunner(stream=log, verbosity=2, resultclass=Result).run(tests)
     (work/"passed.txt").write_text("\n".join(sorted(passed))+"\n", encoding="utf8")
     print(result, "passed", len(passed))
-    frozen = HERE/"baseline"/"passed.txt"
-    if frozen.exists() and sorted(passed) != frozen.read_text(encoding="utf8").splitlines():
-        raise RuntimeError("Baseline test identities changed")
-    if not result.wasSuccessful() or len(set(passed)) != 231 or len(passed) != result.testsRun:
+    expected = (HERE/"baseline"/"passed.txt").read_text(encoding="utf8").splitlines()
+    if len(set(expected)) != 231:
+        raise RuntimeError("Baseline test inventory changed")
+    # Historical revisions predate the additional PR #13 regression cases.
+    if Path("tests/test_backup_collision.py").is_file():
+        expected.extend("test_backup_collision.BackupCollisionTests." + name for name in (
+            "test_concurrent_publication", "test_distinct_snapshots_and_safety_backups",
+            "test_hash_failure_never_publishes_or_rotates", "test_rotation_after_names_expire",
+            "test_stale_directory_scan_and_orphan_wal",
+        ))
+    if sorted(passed) != sorted(expected):
+        raise RuntimeError("Regression test identities changed; see regression.log")
+    if not result.wasSuccessful() or len(set(passed)) != result.testsRun:
         raise RuntimeError("Missing, skipped, failed or duplicate tests; see regression.log")
 
 

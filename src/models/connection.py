@@ -7,11 +7,12 @@ import os
 import sqlite3
 import sys
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Iterator
 
 from src.diagnostics import transaction_event
@@ -166,6 +167,43 @@ def file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+_BACKUP_STAMP = "%Y%m%d_%H%M%S_%f"
+
+
+def _dated_backups(folder: Path, prefix: str) -> Iterator[tuple[datetime, Path]]:
+    for path in folder.glob(f"{prefix}_????????_??????_??????.db"):
+        try:
+            stamp = datetime.strptime(path.stem[len(prefix) + 1:], _BACKUP_STAMP)
+        except ValueError:
+            continue
+        yield stamp, path
+
+
+def _publish_backup(staged: Path, folder: Path, prefix: str) -> Path:
+    # Keep the existing sortable names. Starting after the newest avoids reusing
+    # a name freed by rotation while the clock is still on the same tick.
+    stamp = datetime.now()
+    tick = timedelta(microseconds=1)
+    latest = max(_dated_backups(folder, prefix), default=None)
+    if latest and stamp <= latest[0]:
+        stamp = latest[0] + tick
+    while True:
+        target = folder / f"{prefix}_{stamp.strftime(_BACKUP_STAMP)}.db"
+        if any(os.path.lexists(str(target) + suffix) for suffix in ("-wal", "-shm", "-journal")):
+            stamp += tick
+            continue
+        try:
+            # A concurrent writer may have won the name since the directory scan.
+            if os.name == "nt":
+                staged.rename(target)  # Windows rename refuses an existing destination.
+            else:
+                os.link(staged, target)
+        except FileExistsError:
+            stamp += tick
+            continue
+        return target
+
+
 def create_backup(
     db_path: str | os.PathLike[str] | None = None,
     *,
@@ -179,27 +217,22 @@ def create_backup(
 
     backup_dir = source_path.parent / "backup"
     backup_dir.mkdir(parents=True, exist_ok=True)
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-    target = backup_dir / f"{prefix}_{timestamp}.db"
-
-    source = connect(source_path, read_only=True)
-    destination = sqlite3.connect(target)
-    try:
-        source.backup(destination)
-        destination.commit()
-        check = destination.execute("PRAGMA integrity_check").fetchone()[0]
+    with TemporaryDirectory(dir=backup_dir, prefix=".stockmate-") as folder:
+        staged = Path(folder) / "snapshot.db"
+        copy_database(source_path, staged)
+        with closing(connect(staged, read_only=True)) as snapshot:
+            check = snapshot.execute("PRAGMA integrity_check").fetchone()[0]
         if check != "ok":
             raise sqlite3.DatabaseError(f"备份完整性检查失败: {check}")
-    finally:
-        destination.close()
-        source.close()
+        digest = file_sha256(staged)
+        target = _publish_backup(staged, backup_dir, prefix)
 
     if retain and prefix == "diaohuo_backup":
-        backups = sorted(backup_dir.glob("diaohuo_backup_*.db"), reverse=True)
-        for old in backups[MAX_BACKUPS:]:
-            old.unlink()
+        backups = sorted(_dated_backups(backup_dir, prefix), reverse=True)
+        for _, old in backups[MAX_BACKUPS:]:
+            old.unlink(missing_ok=True)
 
-    return BackupInfo(target, file_sha256(target))
+    return BackupInfo(target, digest)
 
 
 def database_version_and_integrity(path: Path) -> tuple[int, str]:
