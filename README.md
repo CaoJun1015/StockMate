@@ -249,4 +249,8 @@ StockMate/                         # 本工作区目录：main集成/
 | [经营记账零基础使用指南](docs/v1.16_经营记账零基础使用指南.md) | 历史记账入门资料；当前入口和能力以本 README 与代码为准。 |
 | [CHANGELOG](CHANGELOG.md) | 历史版本变更，不作为当前测试通过证明。 |
 
-本项目采用 [MIT License](LICENSE)。
+## 许可证
+
+本项目的原创代码和文档采用 [MIT + NO CLAUDE 许可证（MITNC-1.0）](LICENSE)。除第 2 条列明的 Anthropic 及其他排除对象外，使用者可以使用、修改、分发和销售本项目。再分发时须保留版权和许可声明，并将第 2 条的限制传递给下游。
+
+第三方组件和素材仍按各自的许可条款使用。分发包含 PyQt6 的应用前，请核对 [PyQt 的 GPLv3 或商业许可要求](https://www.riverbankcomputing.com/commercial/license-faq)。
