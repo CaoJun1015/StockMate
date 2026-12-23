@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 from datetime import date
 
 from src.models.connection import connect
 from src.models.inventory_repository import duplicate_active_shipped_sns, normalize_sn_list
 
 def get_finance_setup_state(db_path=None) -> dict:
-    conn = connect(db_path, read_only=True)
-    try:
+    with closing(connect(db_path, read_only=True)) as conn:
         settings = conn.execute(
             "SELECT enabled_at,initialized_at FROM finance_settings WHERE id=1"
         ).fetchone()
@@ -44,8 +44,6 @@ def get_finance_setup_state(db_path=None) -> dict:
             "opening_inventory_cents": inventory["cents"],
             "opening_payable_cents": supplier["cents"],
         }
-    finally:
-        conn.close()
 
 
 def list_financial_accounts(
@@ -53,8 +51,7 @@ def list_financial_accounts(
     include_inactive: bool = False,
     db_path=None,
 ) -> list[dict]:
-    conn = connect(db_path, read_only=True)
-    try:
+    with closing(connect(db_path, read_only=True)) as conn:
         active = "" if include_inactive else "AND a.is_active=1"
         return [
             dict(row)
@@ -70,8 +67,6 @@ def list_financial_accounts(
                 """
             ).fetchall()
         ]
-    finally:
-        conn.close()
 
 
 def list_account_transactions(
@@ -80,8 +75,7 @@ def list_account_transactions(
     date_to: str,
     db_path=None,
 ) -> list[dict]:
-    conn = connect(db_path, read_only=True)
-    try:
+    with closing(connect(db_path, read_only=True)) as conn:
         return [
             dict(row)
             for row in conn.execute(
@@ -102,8 +96,6 @@ def list_account_transactions(
                 (date_from, date_to),
             ).fetchall()
         ]
-    finally:
-        conn.close()
 
 
 def list_finance_categories(
@@ -119,8 +111,7 @@ def list_finance_categories(
         params.append(kind)
     if not include_inactive:
         conditions.append("is_active=1")
-    conn = connect(db_path, read_only=True)
-    try:
+    with closing(connect(db_path, read_only=True)) as conn:
         return [
             dict(row)
             for row in conn.execute(
@@ -130,8 +121,6 @@ def list_finance_categories(
                 params,
             ).fetchall()
         ]
-    finally:
-        conn.close()
 
 
 def get_finance_dashboard(
@@ -142,8 +131,7 @@ def get_finance_dashboard(
     today = date.today()
     date_from = date_from or today.replace(day=1).isoformat()
     date_to = date_to or today.isoformat()
-    conn = connect(db_path, read_only=True)
-    try:
+    with closing(connect(db_path, read_only=True)) as conn:
         conn.execute("BEGIN")
         funds = conn.execute(
             """
@@ -210,8 +198,6 @@ def get_finance_dashboard(
             "net_profit_cents": gross - expense + other_income,
             "cash_change_cents": cash_change,
         }
-    finally:
-        conn.close()
 
 
 def list_operating_entries(
@@ -243,15 +229,15 @@ def list_operating_entries(
         conditions.append("e.source_id=?")
         params.append(str(source_id))
     if keyword:
-        conditions.append(
-            "(COALESCE(e.remark,'') LIKE ? OR COALESCE(e.reason,'') LIKE ? "
-            "OR COALESCE(c.name,'') LIKE ? OR COALESCE(s.name,'') LIKE ?)"
-        )
-        token = f"%{keyword}%"
-        params.extend([token, token, token, token])
-    params.append(limit)
-    conn = connect(db_path, read_only=True)
-    try:
+        # Match the entire voucher before aggregating its lines.
+        conditions.append("""EXISTS (SELECT 1 FROM ledger_lines x
+            LEFT JOIN customers cx ON cx.id=x.customer_id LEFT JOIN suppliers sx ON sx.id=x.supplier_id
+            WHERE x.entry_id=e.id AND matches_text(?,e.id,e.remark,e.reason,cx.name,sx.name))""")
+        params.append(keyword)
+    params.append(-1 if limit is None else limit)
+    from src.utils.matching import register_match
+    with closing(connect(db_path, read_only=True)) as conn:
+        register_match(conn)
         return [
             dict(row)
             for row in conn.execute(
@@ -277,13 +263,10 @@ def list_operating_entries(
                 params,
             ).fetchall()
         ]
-    finally:
-        conn.close()
 
 
 def get_operating_entry_detail(entry_id: int, db_path=None) -> dict | None:
-    conn = connect(db_path, read_only=True)
-    try:
+    with closing(connect(db_path, read_only=True)) as conn:
         entry = conn.execute(
             "SELECT * FROM ledger_entries WHERE id=?",
             (entry_id,),
@@ -392,8 +375,6 @@ def get_operating_entry_detail(entry_id: int, db_path=None) -> dict | None:
                         ).fetchall()
                     ]
         return result
-    finally:
-        conn.close()
 
 
 def counterparty_rows(conn, kind, *, include_settled=False, party_id=None):
@@ -477,11 +458,8 @@ def counterparty_rows(conn, kind, *, include_settled=False, party_id=None):
 
 
 def list_counterparty_balances(kind: str, db_path=None, *, include_settled=False, party_id=None):
-    conn = connect(db_path, read_only=True)
-    try:
+    with closing(connect(db_path, read_only=True)) as conn:
         return counterparty_rows(conn, kind, include_settled=include_settled, party_id=party_id)
-    finally:
-        conn.close()
 
 
 def get_profit_report(
@@ -506,8 +484,7 @@ def get_profit_report(
     if group_by not in grouping:
         raise ValueError("unsupported profit grouping")
     key_expr, label_expr = grouping[group_by]
-    conn = connect(db_path, read_only=True)
-    try:
+    with closing(connect(db_path, read_only=True)) as conn:
         return [
             dict(row)
             for row in conn.execute(
@@ -544,14 +521,11 @@ def get_profit_report(
                 (date_from, date_to),
             ).fetchall()
         ]
-    finally:
-        conn.close()
 
 
 def get_customer_actual_performance(customer_id: int, db_path=None) -> dict:
     """All-time actual customer performance from posted ledger events."""
-    conn = connect(db_path, read_only=True)
-    try:
+    with closing(connect(db_path, read_only=True)) as conn:
         setting = conn.execute(
             "SELECT enabled_at FROM finance_settings WHERE id=1"
         ).fetchone()
@@ -586,8 +560,6 @@ def get_customer_actual_performance(customer_id: int, db_path=None) -> dict:
                 (customer_id,),
             ).fetchall()
         ]
-    finally:
-        conn.close()
     for row in history:
         row["actual_profit_cents"] = (
             row["actual_sales_cents"] - row["actual_cost_cents"]
@@ -1038,8 +1010,7 @@ def collect_finance_reconciliation_snapshot(db_path=None, *, conn=None) -> dict:
 
 def get_monthly_activity(date_from: str, date_to: str, db_path=None) -> dict:
     """Shipment counts and actual customer cash; inclusive business dates."""
-    conn = connect(db_path, read_only=True)
-    try:
+    with closing(connect(db_path, read_only=True)) as conn:
         enabled = conn.execute("SELECT enabled_at FROM finance_settings WHERE id=1").fetchone()
         count = conn.execute(
             "SELECT COUNT(*) FROM shipment_snapshots WHERE shipped_date BETWEEN ? AND ?",
@@ -1068,5 +1039,3 @@ def get_monthly_activity(date_from: str, date_to: str, db_path=None) -> dict:
         ).fetchone()[0]
         return {"enabled_at": enabled[0] if enabled else None,
                 "order_count": count, "quantities": quantities, "cash_cents": cash}
-    finally:
-        conn.close()

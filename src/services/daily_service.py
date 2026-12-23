@@ -36,6 +36,12 @@ class DailyReport:
     readonly: bool
     kind: str = ""
     party: str = ""
+    end: str = ""
+    keyword: str = ""
+
+    @property
+    def period(self):
+        return f"{self.day} 至 {self.end}" if self.end and self.day != self.end else self.day
 
     @property
     def basis(self):
@@ -44,7 +50,7 @@ class DailyReport:
     @property
     def can_summarize(self):
         return (not self.readonly and bool(self.enabled_at)
-                and (self.by_recorded or self.day >= self.enabled_at))
+                and (self.by_recorded or (self.end or self.day) >= self.enabled_at))
 
     @property
     def note(self):
@@ -54,7 +60,7 @@ class DailyReport:
             return "财务启用前，无完整账本"
         if self.by_recorded:
             return "仅按录入时间核对，经营报表以业务日期为准"
-        if self.day == self.enabled_at:
+        if self.day <= self.enabled_at:
             return f"财务启用起点 {self.enabled_at}"
         return ""
 
@@ -91,11 +97,17 @@ class DailyReport:
 
 
 def load_day(db_path, day, *, by_recorded=False, readonly=False):
-    enabled, unknown, rows = daily_entries(db_path, day, by_recorded)
+    return load_range(db_path, day, day, by_recorded=by_recorded, readonly=readonly)
+
+
+def load_range(db_path, day, end, *, by_recorded=False, readonly=False):
+    enabled, unknown, rows = daily_entries(db_path, day, by_recorded, end=end)
+    if enabled and not by_recorded and day < enabled <= end:
+        rows = [row for row in rows if row["entry_date"] >= enabled]
     for row in rows:
         row["kind"] = row["event_type"].removesuffix("_reversal")
         row["amount"] = None if readonly else _amount(row)
         row["refund"] = (abs(row["cash"]) if not readonly and row["kind"] in
                          ("sales_return", "purchase_return") else 0)
     zone = datetime.fromisoformat(day).astimezone().strftime("%Z UTC%z")
-    return DailyReport(day, by_recorded, zone, enabled, unknown, tuple(rows), readonly)
+    return DailyReport(day, by_recorded, zone, enabled, unknown, tuple(rows), readonly, end=end)

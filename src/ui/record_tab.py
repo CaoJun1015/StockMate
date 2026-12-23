@@ -157,6 +157,8 @@ class RecordTab(QWidget):
         self.next_page_btn = QPushButton("下一页")
         self.next_page_btn.setObjectName("ghostBtn")
         self.next_page_btn.clicked.connect(lambda: self._change_page(1))
+        from src.ui.tables import dates
+        dates(filter_layout, self.date_from, self.date_to, self.refresh_records)
         filter_layout.addWidget(self.previous_page_btn)
         filter_layout.addWidget(self.page_label)
         filter_layout.addWidget(self.next_page_btn)
@@ -170,6 +172,7 @@ class RecordTab(QWidget):
         filter_card_layout.addLayout(filter_layout)
         layout.addWidget(filter_card)
 
+        self.record_sort = None
         self.record_table = QTableWidget()
         self.record_table.setAlternatingRowColors(True)
         self.record_table.setColumnCount(18)
@@ -220,12 +223,16 @@ class RecordTab(QWidget):
             return
         refresh_totals = page is None or filters != self._last_filter_key
         self._page = 0 if filters != self._last_filter_key else (self._page if page is None else page)
-        visible_quotes, totals = quote_page(*filters, limit=self._page_size,
-            offset=self._page * self._page_size, include_summary=refresh_totals)
+        selected = self.record_table.item(self.record_table.currentRow(),0)
+        anchor = int(selected.text()) if selected and page is None and self._last_filter_key==filters else None
+        visible_quotes, totals = quote_page(*filters, limit=self._page_size, anchor=anchor,
+            offset=self._page * self._page_size, include_summary=refresh_totals, sort=self.record_sort)
+        if totals and "offset" in totals:
+            self._page = totals["offset"] // self._page_size
         if self._page and not visible_quotes:
             self._page = max(0, ceil((totals["count"] if totals else self._total_count) / self._page_size) - 1)
             visible_quotes, totals = quote_page(*filters, limit=self._page_size,
-                offset=self._page * self._page_size, include_summary=True)
+                offset=self._page * self._page_size, include_summary=True, sort=self.record_sort)
         diagnostics.refresh_details.set({"row_count": len(visible_quotes)})
         self._page_quotes = visible_quotes
         self._last_filter_key = filters
@@ -491,7 +498,9 @@ class RecordTab(QWidget):
             diagnostics.rejection("NO_SELECTION")
             QMessageBox.warning(self, "提示", "请先选择一条报价记录")
             return
-        quote_id = int(self.record_table.item(row, 0).text())
+        self.ship_by_id(int(self.record_table.item(row, 0).text()))
+
+    def ship_by_id(self, quote_id):
         quote = get_quote_detail(quote_id)
         if not quote:
             diagnostics.rejection("NO_SELECTION")
@@ -532,8 +541,9 @@ class RecordTab(QWidget):
             if warnings:
                 message += "\n\n以下SN因历史入库SN不完整已兼容放行，并写入审计：\n"
                 message += "、".join(warnings[:10])
-            QMessageBox.information(self, "成功", message)
             refresh_saved_document(self, self.main.refresh_after_write)
+            from src.ui.workflow import after_ship
+            after_ship(self, quote_id, message)
 
     @tracked("receipt_payment", query=False)
     @guarded_action
@@ -653,6 +663,8 @@ class RecordTab(QWidget):
             for col, value in enumerate(values):
                 table.setItem(r, col, QTableWidgetItem(str(value)))
         table.horizontalHeader().setStretchLastSection(True)
+        from src.ui.tables import Browse
+        Browse(table, "shipments")
         layout.addWidget(table)
         close = QPushButton("关闭")
         close.clicked.connect(dialog.accept)
@@ -809,8 +821,9 @@ class RecordTab(QWidget):
     # -------------------------------------------------------
     def on_export_records_excel(self):
         keyword, start, end, status = self._filters()
+        sort = self.record_sort
         def export_filtered():
-            quotes = search_quotes(keyword, start, end, status=status)
+            quotes = search_quotes(keyword, start, end, status=status, sort=sort)
             if not quotes:
                 raise ValueError("当前筛选条件下没有报价记录")
             return export_quotes_to_excel(quotes)

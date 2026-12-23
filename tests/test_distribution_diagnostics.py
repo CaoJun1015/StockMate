@@ -141,7 +141,7 @@ class RuntimeTests(unittest.TestCase):
             tab.on_ship_quote()
         self.assertEqual(self.session.recent[-1]["result"], "rejected")
         tab.record_table.setCurrentCell(0, 0)
-        with patch("src.ui.record_tab.ShipmentDialog") as form, patch("src.ui.record_tab.QMessageBox.information"):
+        with patch("src.ui.record_tab.ShipmentDialog") as form, patch("src.ui.workflow.saved_choice", return_value=None):
             form.return_value.exec.return_value = True
             form.return_value.get_data.return_value = {"shipped_date":today}
             tab.on_ship_quote()

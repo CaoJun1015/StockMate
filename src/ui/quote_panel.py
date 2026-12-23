@@ -111,6 +111,8 @@ class QuotePanel(QWidget):
         self._saved_quote = None
         self._saving_quote = False
         self._unknown_quote = False
+        self._shipped_quotes = set()
+        self._saved_customer_id = None
 
         self.quote_quantity_spin = QSpinBox()
         self.quote_quantity_spin.setRange(1, 9999)
@@ -149,8 +151,18 @@ class QuotePanel(QWidget):
         self.view_quote_btn = QPushButton("查看报价")
         self.view_quote_btn.clicked.connect(self._show_saved_quote)
         self.view_quote_btn.hide()
-        btn_row2.addWidget(self.view_quote_btn)
-        btn_row2.addWidget(self.new_like_btn)
+        self.save_btn = QPushButton("保存报价")
+        self.save_btn.clicked.connect(lambda: self._save_and_output(None))
+        btn_row2.insertWidget(0, self.save_btn)
+        self.ship_btn = QPushButton("办理出库")
+        self.ship_btn.setObjectName("primaryBtn")
+        self.ship_btn.clicked.connect(self.ship_saved)
+        self.ship_btn.hide()
+        next_row = QHBoxLayout()
+        for button in (self.view_quote_btn, self.new_like_btn, self.ship_btn):
+            next_row.addWidget(button)
+        next_row.addStretch()
+        glayout.addLayout(next_row,5,0,1,4)
         self.quote_result = QLabel()
         self.quote_result.setWordWrap(True)
         self.quote_result.setTextFormat(Qt.TextFormat.PlainText)
@@ -178,6 +190,34 @@ class QuotePanel(QWidget):
         layout.addLayout(tax_row)
 
         layout.addStretch()
+
+    def allow_discard(self):
+        if self._saving_quote:
+            return False
+        if self._saved_quote and self._saved_quote[0] == self._signature():
+            return True
+        if not (self._unknown_quote or self.quote_price_spin.text() not in ("","0")
+                or self.quote_quantity_spin.value()!=1 or self.quote_remark_edit.text()
+                or self.customer_combo.currentText() or self.tax_combo.currentIndex()!=0
+                or self.purchase_tax_check.isChecked() or self.quote_tax_check.isChecked()):
+            return True
+        prompt = ("保存结果待确认，已核对原单并放弃当前输入？" if self._unknown_quote else "报价尚未保存，放弃当前输入？")
+        return QMessageBox.question(self,"请核对报价",prompt,QMessageBox.StandardButton.Yes |
+                    QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)==QMessageBox.StandardButton.Yes
+
+    def reset_form(self):
+        self._saved_quote = None
+        self._unknown_quote = False
+        self.customer_combo.setCurrentIndex(-1)
+        self.customer_combo.clearEditText()
+        self.quote_price_spin.setValue(0)
+        self.quote_quantity_spin.setValue(1)
+        self.quote_remark_edit.clear()
+        self.tax_combo.setCurrentIndex(0)
+        self.purchase_tax_check.setChecked(False)
+        self.quote_tax_check.setChecked(False)
+        self.quote_result.clear()
+        self._update_quote_actions()
 
     def clear_product(self):
         self.current_product_id = None
@@ -227,13 +267,37 @@ class QuotePanel(QWidget):
                 self.batch_table.setItem(i, 4, QTableWidgetItem(supplier_name))
                 self.batch_table.setItem(i, 5, QTableWidgetItem(b.get('remark', '')))
                 self.batch_table.setItem(i, 6, QTableWidgetItem(b.get('sn_list', '')))
-            if not getattr(self, "_sized", False) and batches:
+            if not hasattr(self.batch_table,"browse") and not getattr(self, "_sized", False) and batches:
                 self.batch_table.resizeColumnsToContents()
                 self.batch_table.setColumnWidth(6, 220)
                 self._sized = True
 
         fill_customers(self.customer_combo, list_customers())
+        self.sync_saved()
         self._update_quote_actions()
+
+    @tracked("shipment",query=False)
+    @guarded_action
+    def ship_saved(self):
+        if not self._saved_quote or self._signature() != self._saved_quote[0]:
+            return
+        number = self._saved_quote[1]
+        row = get_quote_detail(number,self.order_service.db_path)
+        if not row or row["customer_id"] != self._saved_customer_id or row["batch_id"] != self._signature()[1] or (
+                row["quote_price_cents"] != yuan_to_cents(self._saved_quote[3],strict=True)
+                or row["quote_quantity"] != self._saved_quote[4]):
+            QMessageBox.warning(self,"报价已变化","请到报价记录核对原单后再办理出库。")
+            return
+        self.window().record_tab.ship_by_id(number)
+        self.sync_saved()
+        self._update_quote_actions()
+
+    def sync_saved(self):
+        if self._saved_quote:
+            number = self._saved_quote[1]
+            quote = get_quote_detail(number,self.order_service.db_path)
+            if not quote or quote["status"] not in ("待确认","已报价"):
+                self._shipped_quotes.add(number)
 
     def _show_saved_quote(self):
         if not self._saved_quote:
@@ -273,6 +337,9 @@ class QuotePanel(QWidget):
         self.quote_copy_btn.setText("再次复制" if reuse else "报价并复制文本")
         self.quote_img_btn.setText("生成报价图片" if reuse else "保存并生成图片")
         self.view_quote_btn.setVisible(bool(reuse))
+        self.save_btn.setVisible(not reuse)
+        self.save_btn.setEnabled(not self._saving_quote and not self._unknown_quote)
+        self.ship_btn.setVisible(bool(reuse and not self._saving_quote and self._saved_quote[1] not in self._shipped_quotes))
         self.new_like_btn.setVisible(bool(reuse or self._unknown_quote))
         for button in (self.quote_copy_btn, self.quote_img_btn):
             button.setEnabled(not self._saving_quote and not self._unknown_quote)
@@ -298,6 +365,19 @@ class QuotePanel(QWidget):
             diagnostics.rejection("NO_SELECTION")
             QMessageBox.warning(self, "提示", "请先选择机型")
             return
+        self.receive_for(self.current_product_id)
+
+    def receive_for(self, product_id, supplier_id=None):
+        while True:
+            saved = self._receive_once(product_id, supplier_id)
+            if not saved:
+                return
+            from src.ui.workflow import after_receipt
+            again, supplier_id = after_receipt(self, saved)
+            if not again:
+                return
+
+    def _receive_once(self, product_id, supplier_id):
         request_key = uuid4().hex
 
         def submit(data):
@@ -313,7 +393,7 @@ class QuotePanel(QWidget):
                     return False
             dlg.saved_batch = submit_document(self, self.inventory_service.receive_batch,
                 request_key=request_key, **funds,
-                product_id=self.current_product_id,
+                product_id=product_id,
                 purchase_price_cents=yuan_to_cents(data["price"], strict=True),
                 quantity=data["quantity"], date=data["date"], remark=data["remark"],
                 supplier_id=data["supplier_id"], supplier_name=data["supplier_name"],
@@ -323,9 +403,16 @@ class QuotePanel(QWidget):
             )
 
         dlg = BatchDialog(self, db_path=self.inventory_service.db_path, submit=submit)
+        dlg.setWindowTitle(f"新增库存批次 · 机型 #{product_id}")
+        if supplier_id is not None:
+            index = dlg.supplier_combo.findData(supplier_id)
+            if index < 0:
+                QMessageBox.warning(self,"资料已变化","供应商已不可用，请重新选择。")
+                return
+            dlg.supplier_combo.setCurrentIndex(index)
         if dlg.exec():
             refresh_saved_document(self, self.window().refresh_after_write)
-            QMessageBox.information(self, "入库完成", f"已入库 {dlg.quantity_spin.value()} 台，批次 #{dlg.saved_batch}")
+            return dlg.saved_batch, dlg.settlement_combo.currentData() == "paid"
 
     @tracked("purchase_return", query=False)
     @guarded_action
@@ -424,6 +511,8 @@ class QuotePanel(QWidget):
             for col, value in enumerate(values):
                 table.setItem(r, col, QTableWidgetItem(str(value)))
         table.horizontalHeader().setStretchLastSection(True)
+        from src.ui.tables import Browse
+        Browse(table, "movements")
         layout.addWidget(table)
         close = QPushButton("关闭")
         close.clicked.connect(dialog.accept)
@@ -446,7 +535,7 @@ class QuotePanel(QWidget):
             if self._saved_quote and self._saved_quote[0] == self._signature():
                 _, number, specs, price, quantity, name = self._saved_quote
                 row = get_quote_detail(number, self.order_service.db_path)
-                if (not row or row["status"] == "已取消" or row["batch_id"] != self._signature()[1]
+                if (not row or row["customer_id"] != self._saved_customer_id or row["status"] == "已取消" or row["batch_id"] != self._signature()[1]
                         or row["quote_price_cents"] != yuan_to_cents(price, strict=True)
                         or row["quote_quantity"] != quantity or (row["customer_name"] or "") != name
                         or (row["remark"] or "") != self._signature()[5]):
@@ -480,7 +569,19 @@ class QuotePanel(QWidget):
                     self.quote_result.setText("保存结果待确认，请先核对报价记录。")
                     return
                 self._saved_quote = (self._signature(), number, specs, price, quantity, name)
+                self._saved_customer_id = customer_id
+                if name and customer_id is None:
+                    try:
+                        self._saved_customer_id = get_quote_detail(number,self.order_service.db_path)["customer_id"]
+                    except Exception as exc:
+                        diagnostics.handled(exc)
+                        self.quote_result.setText(f"报价 #{number} 已保存，请先核对关联客户。")
+                        return
             self.quote_result.setText(f"报价 #{number} 已保存，可重复复制或生成图片。")
+            if hasattr(self.window(), "refresh_after_write"):
+                self.window().record_tab.refresh_records(defer_refresh=True)
+            if image is None:
+                return
             try:
                 if image:
                     output = generate_single_quote_card(**specs, customer_name=name, quote_quantity=quantity,

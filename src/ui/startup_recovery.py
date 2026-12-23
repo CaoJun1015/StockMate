@@ -265,7 +265,20 @@ class StartupRecoveryWindow(QDialog):
         self.restore_button.clicked.connect(self._restore)
         controls.addWidget(self.restore_button)
         controls.addStretch()
+        from PyQt6.QtGui import QShortcut
+        self.search_button = QPushButton("搜索历史  Ctrl+K")
+        self.search_button.clicked.connect(self.search_history)
+        controls.insertWidget(0,self.search_button)
+        self.search_key = QShortcut("Ctrl+K", self, activated=self.search_history)
         self._display(assessment)
+
+    def search_history(self):
+        if self.assessment.mode is StartupMode.READ_ONLY:
+            from src.ui.search import SearchWindow
+            if not hasattr(self,"search_dialog"):
+                self.search_dialog = SearchWindow(self, self.db_path, readonly=True)
+            self.search_dialog.edit.setFocus()
+            self.search_dialog.exec()
 
     def done(self, result):
         if has_background_tasks(self):
@@ -276,6 +289,8 @@ class StartupRecoveryWindow(QDialog):
     def _display(self, assessment):
         self.assessment = assessment
         read_only = assessment.mode is StartupMode.READ_ONLY
+        self.search_button.setVisible(read_only)
+        self.search_key.setEnabled(read_only)
         self.history.setVisible(read_only)
         self.center_button.setVisible(read_only)
         self.restore_button.setVisible(not read_only)

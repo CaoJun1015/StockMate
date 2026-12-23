@@ -1,0 +1,98 @@
+{
+  "baseline": "79c8ea413a69b445aeda4db436fbde5d731f9672",
+  "first": "11cdf50da0b07b60ff5a94a548448345e34e350d",
+  "candidate": "a098d3a40133eef3168bdb1df572df69e36b0cbb",
+  "results": [
+    {
+      "action": "suite",
+      "seed": 19009,
+      "count": 231,
+      "sha256": "0838ad121aecf365d9522abdca15d2bcd0d99da2eb15998e680f3c28612c63c2",
+      "passed": true
+    },
+    {
+      "action": "evidence",
+      "seed": 19009,
+      "count": 47,
+      "sha256": "736a4bd0b66739c0b0928ad0908a6b36d8f511731472f51a80227ea3c4b507c6",
+      "passed": true
+    },
+    {
+      "action": "refund",
+      "seed": 19009,
+      "count": 631,
+      "sha256": "f6fc0e84e3992a56cc309cb6ece57c3a3eac25a8a98d22e8f9964c296911355f",
+      "passed": true
+    },
+    {
+      "action": "refund",
+      "seed": 221215,
+      "count": 631,
+      "sha256": "6400774412468d8fa21d45e0e72f2be2e8f4ef5cf763e3b0290ed010d532a1df",
+      "passed": true
+    },
+    {
+      "action": "properties",
+      "seed": 19009,
+      "count": 59,
+      "sha256": "8d239ea67da16ae92403551d1676c24d179ff38e87cd06d29e83c637a2cd2aac",
+      "passed": true
+    },
+    {
+      "action": "properties",
+      "seed": 221215,
+      "count": 61,
+      "sha256": "b2a8baaad85e1be6504b01cd6fa580164beaa758df699bc1d1e99000dea8c434",
+      "passed": true
+    },
+    {
+      "action": "browse",
+      "seed": 19009,
+      "count": 154,
+      "sha256": "fa9d91c7ba4270bad17bbf9d24615c4af0ba6b1cd6ef288f0df82d3742d7184d",
+      "passed": true
+    },
+    {
+      "action": "browse",
+      "seed": 221215,
+      "count": 154,
+      "sha256": "4280376ed892a526a142b60bf0a058ccd23b4a882d35965b30f533e98a830a39",
+      "passed": true
+    },
+    {
+      "action": "parties",
+      "seed": 19009,
+      "count": 74,
+      "sha256": "b21116baccfb2d4410102029b8d35c0737b2692d2a8bd860874c3d225873d638",
+      "passed": true
+    },
+    {
+      "action": "parties",
+      "seed": 221215,
+      "count": 74,
+      "sha256": "9bd79be3fec8b271a607483e36a647a3f5b6283ae1bb96499042a00223dbf4bb",
+      "passed": true
+    },
+    {
+      "action": "advance",
+      "seed": 221215,
+      "count": null,
+      "sha256": null,
+      "passed": true
+    },
+    {
+      "action": "age",
+      "seed": 221215,
+      "count": null,
+      "sha256": null,
+      "passed": true
+    },
+    {
+      "action": "challenge",
+      "seed": 221215,
+      "count": null,
+      "sha256": null,
+      "passed": true
+    }
+  ]
+}

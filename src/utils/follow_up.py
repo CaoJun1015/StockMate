@@ -51,44 +51,27 @@ def format_reminder_text(stale_quotes):
 
     parts.append(f"共有 {total} 条订单需要跟进：\n")
 
-    if stale_quotes["pending_confirm"]:
-        items = stale_quotes["pending_confirm"]
-        parts.append(f"📋 待确认（超过 3 天）：{len(items)} 条")
+    sections = (
+        ("pending_confirm", "📋 待确认"),
+        ("quoted_no_ship", "📦 已报价未出库"),
+        ("shipped_no_pay", "💰 已出库未收款"),
+    )
+    for key, title in sections:
+        items = stale_quotes[key]
+        if not items:
+            continue
+        parts.append(f"{title}（超过 3 天）：{len(items)} 条")
         for item in items[:5]:
             name = item.get("customer_name", "未知客户")
             series = item.get("series", "")
             days = item.get("days_ago", 0)
-            price = item.get("quote_price_cents", 0)
-            parts.append(f"  • {name} | {series} | {format_yuan(price)} | {days} 天前")
+            amount = item.get("quote_price_cents", 0)
+            if key == "shipped_no_pay":
+                amount = (amount or 0) * (item.get("quote_quantity", 1) or 1)
+            parts.append(f"  • {name} | {series} | {format_yuan(amount)} | {days} 天前")
         if len(items) > 5:
             parts.append(f"  ... 还有 {len(items) - 5} 条")
-        parts.append("")
-
-    if stale_quotes["quoted_no_ship"]:
-        items = stale_quotes["quoted_no_ship"]
-        parts.append(f"📦 已报价未出库（超过 3 天）：{len(items)} 条")
-        for item in items[:5]:
-            name = item.get("customer_name", "未知客户")
-            series = item.get("series", "")
-            days = item.get("days_ago", 0)
-            price = item.get("quote_price_cents", 0)
-            parts.append(f"  • {name} | {series} | {format_yuan(price)} | {days} 天前")
-        if len(items) > 5:
-            parts.append(f"  ... 还有 {len(items) - 5} 条")
-        parts.append("")
-
-    if stale_quotes["shipped_no_pay"]:
-        items = stale_quotes["shipped_no_pay"]
-        parts.append(f"💰 已出库未收款（超过 3 天）：{len(items)} 条")
-        for item in items[:5]:
-            name = item.get("customer_name", "未知客户")
-            series = item.get("series", "")
-            days = item.get("days_ago", 0)
-            total_amount = (item.get("quote_price_cents", 0) or 0) * (
-                item.get("quote_quantity", 1) or 1
-            )
-            parts.append(f"  • {name} | {series} | {format_yuan(total_amount)} | {days} 天前")
-        if len(items) > 5:
-            parts.append(f"  ... 还有 {len(items) - 5} 条")
+        if key != "shipped_no_pay":
+            parts.append("")
 
     return "\n".join(parts)

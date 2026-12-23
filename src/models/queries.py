@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 import json
 
 from src.models.connection import connect
-from src.utils.quote_profit import summarize_quotes
+from src.utils.quote_profit import summarize_quotes, quote_profit
+from src.utils.matching import register_match
 from src.models.finance_queries import (
     collect_finance_reconciliation_snapshot,
     get_customer_actual_performance,
@@ -48,8 +50,7 @@ BACKUP_TABLES = (
 
 def export_backup_data(db_path=None) -> dict[str, list[dict]]:
     """Return canonical schema rows for JSON backup without derived yuan fields."""
-    conn = connect(db_path, read_only=True)
-    try:
+    with closing(connect(db_path, read_only=True)) as conn:
         conn.execute("BEGIN")
         return {
             table: [
@@ -60,38 +61,26 @@ def export_backup_data(db_path=None) -> dict[str, list[dict]]:
             ]
             for table in BACKUP_TABLES
         }
-    finally:
-        conn.close()
 
 
 def list_inventory_movements(batch_id: int, db_path=None) -> list[dict]:
-    conn = connect(db_path, read_only=True)
-    try:
+    with closing(connect(db_path, read_only=True)) as conn:
         return _list_inventory_movements(conn, batch_id=batch_id)
-    finally:
-        conn.close()
 
 
 def list_shipment_allocations(quote_id: int, db_path=None) -> list[dict]:
-    conn = connect(db_path, read_only=True)
-    try:
+    with closing(connect(db_path, read_only=True)) as conn:
         return _list_shipment_allocations(conn, quote_id=quote_id)
-    finally:
-        conn.close()
 
 
 def list_products(keyword: str = "", db_path=None) -> list[dict]:
-    conn = connect(db_path, read_only=True)
-    try:
+    with closing(connect(db_path, read_only=True)) as conn:
         params: list[object] = []
         where = "p.deleted_at IS NULL"
         if keyword:
-            value = f"%{keyword}%"
-            where += (
-                " AND (p.series LIKE ? OR p.cpu LIKE ? OR p.ram LIKE ? "
-                "OR p.storage LIKE ? OR p.gpu LIKE ? OR p.screen LIKE ? OR p.note LIKE ?)"
-            )
-            params.extend([value] * 7)
+            register_match(conn)
+            where += " AND matches_text(?,p.series,p.cpu,p.ram,p.storage,p.gpu,p.screen,p.note,p.id)"
+            params.append(keyword)
         return [
             dict(row)
             for row in conn.execute(
@@ -109,13 +98,10 @@ def list_products(keyword: str = "", db_path=None) -> list[dict]:
                 params,
             ).fetchall()
         ]
-    finally:
-        conn.close()
 
 
 def list_batches(product_id: int, db_path=None) -> list[dict]:
-    conn = connect(db_path, read_only=True)
-    try:
+    with closing(connect(db_path, read_only=True)) as conn:
         return [
             dict(row)
             for row in conn.execute(
@@ -137,47 +123,40 @@ def list_batches(product_id: int, db_path=None) -> list[dict]:
                 (product_id,),
             ).fetchall()
         ]
-    finally:
-        conn.close()
+
+
+_CUSTOMERS = "SELECT id,name,wechat,qq,phone,note,default_tax_rate FROM customers"
+_SUPPLIERS = "SELECT id,name,wechat,qq,phone,note FROM suppliers"
+
+
+def _list_contacts(select: str, keyword: str, db_path) -> list[dict]:
+    with closing(connect(db_path, read_only=True)) as conn:
+        sql = select + " WHERE deleted_at IS NULL"
+        params = []
+        if keyword:
+            register_match(conn)
+            sql += " AND matches_text(?,name,wechat,qq,phone,note,id)"
+            params.append(keyword)
+        rows = conn.execute(sql + " ORDER BY name", params).fetchall()
+        return [dict(row) for row in rows]
+
+
+def _get_contact(select: str, party_id: int, db_path) -> dict | None:
+    with closing(connect(db_path, read_only=True)) as conn:
+        row = conn.execute(select + " WHERE id=? AND deleted_at IS NULL", (party_id,)).fetchone()
+        return dict(row) if row else None
 
 
 def list_customers(keyword: str = "", db_path=None) -> list[dict]:
-    conn = connect(db_path, read_only=True)
-    try:
-        params: list[object] = []
-        where = "deleted_at IS NULL"
-        if keyword:
-            value = f"%{keyword}%"
-            where += " AND (name LIKE ? OR wechat LIKE ? OR qq LIKE ? OR phone LIKE ? OR note LIKE ?)"
-            params.extend([value] * 5)
-        return [
-            dict(row)
-            for row in conn.execute(
-                "SELECT id,name,wechat,qq,phone,note,default_tax_rate "
-                f"FROM customers WHERE {where} ORDER BY name",
-                params,
-            ).fetchall()
-        ]
-    finally:
-        conn.close()
+    return _list_contacts(_CUSTOMERS, keyword, db_path)
 
 
 def get_customer(customer_id: int, db_path=None) -> dict | None:
-    conn = connect(db_path, read_only=True)
-    try:
-        row = conn.execute(
-            "SELECT id,name,wechat,qq,phone,note,default_tax_rate "
-            "FROM customers WHERE id=? AND deleted_at IS NULL",
-            (customer_id,),
-        ).fetchone()
-        return dict(row) if row else None
-    finally:
-        conn.close()
+    return _get_contact(_CUSTOMERS, customer_id, db_path)
 
 
 def get_customer_reference_counts(customer_id: int, db_path=None) -> dict[str, int]:
-    conn = connect(db_path, read_only=True)
-    try:
+    with closing(connect(db_path, read_only=True)) as conn:
         return {
             "quotes": conn.execute(
                 "SELECT COUNT(*) FROM quotes WHERE customer_id=?",
@@ -188,52 +167,23 @@ def get_customer_reference_counts(customer_id: int, db_path=None) -> dict[str, i
                 (customer_id,),
             ).fetchone()[0],
         }
-    finally:
-        conn.close()
 
 
 def list_suppliers(keyword: str = "", db_path=None) -> list[dict]:
-    conn = connect(db_path, read_only=True)
-    try:
-        params: list[object] = []
-        where = "deleted_at IS NULL"
-        if keyword:
-            value = f"%{keyword}%"
-            where += " AND (name LIKE ? OR wechat LIKE ? OR qq LIKE ? OR phone LIKE ? OR note LIKE ?)"
-            params.extend([value] * 5)
-        return [
-            dict(row)
-            for row in conn.execute(
-                "SELECT id,name,wechat,qq,phone,note "
-                f"FROM suppliers WHERE {where} ORDER BY name",
-                params,
-            ).fetchall()
-        ]
-    finally:
-        conn.close()
+    return _list_contacts(_SUPPLIERS, keyword, db_path)
 
 
 def get_supplier(supplier_id: int, db_path=None) -> dict | None:
-    conn = connect(db_path, read_only=True)
-    try:
-        row = conn.execute(
-            "SELECT id,name,wechat,qq,phone,note "
-            "FROM suppliers WHERE id=? AND deleted_at IS NULL",
-            (supplier_id,),
-        ).fetchone()
-        return dict(row) if row else None
-    finally:
-        conn.close()
+    return _get_contact(_SUPPLIERS, supplier_id, db_path)
 
 
 def get_supplier_purchase_history(supplier_id: int, db_path=None) -> list[dict]:
-    conn = connect(db_path, read_only=True)
-    try:
+    with closing(connect(db_path, read_only=True)) as conn:
         return [
             dict(row)
             for row in conn.execute(
                 """
-                SELECT b.date,p.series,p.cpu,b.quantity,
+                SELECT b.id,b.date,p.series,p.cpu,b.quantity,
                        b.purchase_price_cents,b.remark
                 FROM batches b
                 JOIN products p ON b.product_id=p.id
@@ -243,13 +193,10 @@ def get_supplier_purchase_history(supplier_id: int, db_path=None) -> list[dict]:
                 (supplier_id,),
             ).fetchall()
         ]
-    finally:
-        conn.close()
 
 
 def get_supplier_reference_counts(supplier_id: int, db_path=None) -> dict[str, int]:
-    conn = connect(db_path, read_only=True)
-    try:
+    with closing(connect(db_path, read_only=True)) as conn:
         return {
             "batches": conn.execute(
                 "SELECT COUNT(*) FROM batches WHERE supplier_id=?",
@@ -260,13 +207,10 @@ def get_supplier_reference_counts(supplier_id: int, db_path=None) -> dict[str, i
                 (supplier_id,),
             ).fetchone()[0],
         }
-    finally:
-        conn.close()
 
 
 def get_batch_detail(batch_id: int, db_path=None) -> dict | None:
-    conn = connect(db_path, read_only=True)
-    try:
+    with closing(connect(db_path, read_only=True)) as conn:
         row = conn.execute(
             "SELECT id,product_id,purchase_price_cents,quantity,"
             "remaining AS cached_remaining,"
@@ -277,8 +221,6 @@ def get_batch_detail(batch_id: int, db_path=None) -> dict | None:
             (batch_id,),
         ).fetchone()
         return dict(row) if row else None
-    finally:
-        conn.close()
 
 
 def get_batch_remaining(batch_id: int, db_path=None) -> int:
@@ -292,8 +234,7 @@ def get_customer_default_tax_rate(customer_id: int, db_path=None) -> float | Non
 
 
 def get_payment_detail(payment_id: int, db_path=None) -> dict | None:
-    conn = connect(db_path, read_only=True)
-    try:
+    with closing(connect(db_path, read_only=True)) as conn:
         row = conn.execute(
             """
             SELECT p.id,p.quote_id,p.customer_id,p.supplier_id,p.type,
@@ -310,13 +251,10 @@ def get_payment_detail(payment_id: int, db_path=None) -> dict | None:
             (payment_id,),
         ).fetchone()
         return dict(row) if row else None
-    finally:
-        conn.close()
 
 
 def get_operation_logs(limit: int = 100, db_path=None) -> list[dict]:
-    conn = connect(db_path, read_only=True)
-    try:
+    with closing(connect(db_path, read_only=True)) as conn:
         return [
             dict(row)
             for row in conn.execute(
@@ -324,13 +262,10 @@ def get_operation_logs(limit: int = 100, db_path=None) -> list[dict]:
                 (limit,),
             ).fetchall()
         ]
-    finally:
-        conn.close()
 
 
 def get_quote_detail(quote_id: int, db_path=None) -> dict | None:
-    conn = connect(db_path, read_only=True)
-    try:
+    with closing(connect(db_path, read_only=True)) as conn:
         row = conn.execute(
             """
             SELECT q.id,q.batch_id,q.customer_id,q.quote_price_cents,
@@ -351,8 +286,6 @@ def get_quote_detail(quote_id: int, db_path=None) -> dict | None:
             (quote_id,),
         ).fetchone()
         return dict(row) if row else None
-    finally:
-        conn.close()
 
 
 def _quote_query(keyword, date_from, date_to, customer_id, status, limit=None, offset=0):
@@ -364,13 +297,8 @@ def _quote_query(keyword, date_from, date_to, customer_id, status, limit=None, o
     ]
     params: list[object] = []
     if keyword:
-        value = f"%{keyword}%"
-        conditions.append(
-            "(p.series LIKE ? OR p.cpu LIKE ? OR p.ram LIKE ? OR p.storage LIKE ? "
-            "OR p.gpu LIKE ? OR c.name LIKE ? OR b.remark LIKE ? OR q.remark LIKE ? "
-            "OR b.sn_list LIKE ? OR s.name LIKE ?)"
-        )
-        params.extend([value] * 10)
+        conditions.append("matches_text(?,p.series,p.cpu,p.ram,p.storage,p.gpu,c.name,b.remark,q.remark,b.sn_list,q.sn_list,s.name,q.id)")
+        params.append(keyword)
     if date_from:
         conditions.append("q.quote_date>=?")
         params.append(date_from)
@@ -444,21 +372,52 @@ def _quote_query(keyword, date_from, date_to, customer_id, status, limit=None, o
     return sql, params
 
 
-def search_quotes(keyword="", date_from="", date_to="", customer_id=None, db_path=None, *, status=None):
+def search_quotes(keyword="", date_from="", date_to="", customer_id=None, db_path=None, *, status=None, sort=None):
     sql, params = _quote_query(keyword, date_from, date_to, customer_id, status)
-    conn = connect(db_path, read_only=True)
-    try:
-        return [dict(row) for row in conn.execute(sql + " ORDER BY q.quote_date DESC,q.id DESC", params)]
-    finally:
-        conn.close()
+    with closing(connect(db_path, read_only=True)) as conn:
+        register_match(conn)
+        return sorted_quotes(conn, sql, params, sort)
 
 
-def quote_page(keyword, date_from, date_to, status, *, limit, offset, include_summary, db_path=None):
+def sorted_quotes(conn, sql, params, sort):
+    rows = [dict(r) for r in conn.execute(sql + " ORDER BY q.quote_date DESC,q.id DESC", params)]
+    if sort:
+        column, desc = sort
+        fields = ("id", "quote_date", "customer_name", "series", "cpu", "ram", "storage", "gpu",
+                  "supplier_name", "purchase_price_cents", "quote_quantity", "quote_price_cents",
+                  "status", "received_amount_cents", "sn_list", "remark", "paid", "profit")
+        def value(row):
+            if column == 17:
+                return quote_profit(row)[1]
+            if column == 14:
+                return row["sn_list"] or row["batch_sn_list"]
+            if column == 15:
+                return " | ".join(filter(None, (row["batch_remark"], row["remark"])))
+            return row[fields[column]]
+        def key(row):
+            val = value(row)
+            return val is not None, val
+        rows.sort(key=key, reverse=desc)
+    return rows
+
+
+def quote_page(keyword, date_from, date_to, status, *, limit, offset, include_summary, db_path=None, sort=None, anchor=None):
     """Read page details and, on refresh, the filtered totals from one snapshot."""
     filters = (keyword, date_from, date_to, None, status)
-    conn = connect(db_path, read_only=True)
-    try:
+    with closing(connect(db_path, read_only=True)) as conn:
         conn.execute("BEGIN")
+        register_match(conn)
+        if sort or anchor is not None:
+            sql, params = _quote_query(*filters)
+            rows = sorted_quotes(conn, sql, params, sort)
+            totals = summarize_quotes(rows) if include_summary else None
+            if anchor is not None:
+                found = next((i for i,r in enumerate(rows) if r["id"] == anchor), None)
+                if found is not None:
+                    offset = found // limit * limit
+                if totals is not None:
+                    totals["offset"] = offset
+            return rows[offset:offset+limit], totals
         totals = None
         if include_summary:
             source, params = _quote_query(*filters)
@@ -469,8 +428,6 @@ def quote_page(keyword, date_from, date_to, status, *, limit, offset, include_su
         sql, params = _quote_query(*filters, limit=limit, offset=offset)
         rows = conn.execute(sql + " ORDER BY q.quote_date DESC,q.id DESC", params)
         return [dict(row) for row in rows], totals
-    finally:
-        conn.close()
 
 
 def export_quotes(
@@ -501,8 +458,7 @@ def get_customer_statement(
     if date_to:
         conditions.append("q.quote_date<=?")
         params.append(date_to)
-    conn = connect(db_path, read_only=True)
-    try:
+    with closing(connect(db_path, read_only=True)) as conn:
         return [
             dict(row)
             for row in conn.execute(
@@ -528,8 +484,6 @@ def get_customer_statement(
                 params,
             ).fetchall()
         ]
-    finally:
-        conn.close()
 
 
 def get_customer_history(customer_id: int, db_path=None) -> list[dict]:
@@ -548,8 +502,7 @@ def get_customer_stats(customer_id: int, db_path=None) -> dict:
 
 
 def get_receivables(db_path=None) -> list[dict]:
-    conn = connect(db_path, read_only=True)
-    try:
+    with closing(connect(db_path, read_only=True)) as conn:
         rows = conn.execute("""
             SELECT c.id, c.name, c.wechat, c.phone,
                    COALESCE(SUM(
@@ -571,13 +524,10 @@ def get_receivables(db_path=None) -> list[dict]:
             ORDER BY debt_cents DESC
         """).fetchall()
         return [dict(row) for row in rows]
-    finally:
-        conn.close()
 
 
 def get_payables(db_path=None) -> list[dict]:
-    conn = connect(db_path, read_only=True)
-    try:
+    with closing(connect(db_path, read_only=True)) as conn:
         rows = conn.execute("""
             SELECT s.id, s.name, s.wechat, s.phone,
                    s.balance_cents AS debt_cents,
@@ -590,8 +540,6 @@ def get_payables(db_path=None) -> list[dict]:
             ORDER BY s.balance_cents DESC
         """).fetchall()
         return [dict(row) for row in rows]
-    finally:
-        conn.close()
 
 
 def get_payment_flow(
@@ -615,8 +563,7 @@ def get_payment_flow(
             conditions.append(condition)
             params.append(value)
     where = " AND ".join(conditions) if conditions else "1=1"
-    conn = connect(db_path, read_only=True)
-    try:
+    with closing(connect(db_path, read_only=True)) as conn:
         rows = conn.execute(
             f"""
             SELECT p.*, c.name AS customer_name, s.name AS supplier_name,
@@ -637,8 +584,6 @@ def get_payment_flow(
             params,
         ).fetchall()
         return [dict(row) for row in rows]
-    finally:
-        conn.close()
 
 
 def get_audit_events(entity_type=None, entity_id=None, limit=200, db_path=None) -> list[dict]:
@@ -652,8 +597,7 @@ def get_audit_events(entity_type=None, entity_id=None, limit=200, db_path=None) 
         params.append(entity_id)
     where = " AND ".join(conditions) if conditions else "1=1"
     params.append(limit)
-    conn = connect(db_path, read_only=True)
-    try:
+    with closing(connect(db_path, read_only=True)) as conn:
         return [
             dict(row)
             for row in conn.execute(
@@ -661,8 +605,6 @@ def get_audit_events(entity_type=None, entity_id=None, limit=200, db_path=None) 
                 params,
             )
         ]
-    finally:
-        conn.close()
 
 
 FINANCIAL_ENTITY_TYPES = ("batches", "quotes", "payments")
@@ -714,8 +656,7 @@ def list_financial_audit_events(
         )
         params.extend((value, value, value))
     params.append(limit)
-    conn = connect(db_path, read_only=True)
-    try:
+    with closing(connect(db_path, read_only=True)) as conn:
         rows = conn.execute(
             f"""
             SELECT e.*,pay.type AS payment_type,pay.entry_kind,pay.amount_cents,
@@ -746,8 +687,6 @@ def list_financial_audit_events(
             """,
             params,
         ).fetchall()
-    finally:
-        conn.close()
 
     result = []
     for raw in rows:
@@ -786,8 +725,7 @@ def list_financial_audit_events(
 
 
 def get_financial_audit_detail(event_id: int, db_path=None) -> dict | None:
-    conn = connect(db_path, read_only=True)
-    try:
+    with closing(connect(db_path, read_only=True)) as conn:
         event = conn.execute(
             "SELECT * FROM audit_events WHERE id=?", (event_id,)
         ).fetchone()
@@ -869,8 +807,6 @@ def get_financial_audit_detail(event_id: int, db_path=None) -> dict | None:
         detail["payments"] = payments
         detail["allocations"] = allocations
         return detail
-    finally:
-        conn.close()
 
 
 def get_quote_assist_history(
@@ -897,8 +833,7 @@ def get_quote_assist_history(
     if not conditions:
         return None
     where = " AND ".join(conditions)
-    conn = connect(db_path, read_only=True)
-    try:
+    with closing(connect(db_path, read_only=True)) as conn:
         stats = conn.execute(
             f"""
             SELECT COUNT(*) AS total,
@@ -931,8 +866,6 @@ def get_quote_assist_history(
             params,
         ).fetchall()
         return {**dict(stats), "recent_quotes": [dict(row) for row in recent]}
-    finally:
-        conn.close()
 
 
 def get_customer_price_history_query(
@@ -946,8 +879,7 @@ def get_customer_price_history_query(
     if series:
         conditions.append("p.series LIKE ?")
         params.append(f"%{series}%")
-    conn = connect(db_path, read_only=True)
-    try:
+    with closing(connect(db_path, read_only=True)) as conn:
         return [
             dict(row)
             for row in conn.execute(
@@ -964,15 +896,12 @@ def get_customer_price_history_query(
                 params,
             ).fetchall()
         ]
-    finally:
-        conn.close()
 
 
 def list_stale_quotes(status: str, cutoff: str, today: str, db_path=None) -> list[dict]:
     reference_date = "ss.shipped_date" if status == "已出库" else "q.quote_date"
     cutoff_operator = "<" if status == "已出库" else "<="
-    conn = connect(db_path, read_only=True)
-    try:
+    with closing(connect(db_path, read_only=True)) as conn:
         return [
             dict(row)
             for row in conn.execute(
@@ -991,13 +920,10 @@ def list_stale_quotes(status: str, cutoff: str, today: str, db_path=None) -> lis
                 (today, status, cutoff),
             ).fetchall()
         ]
-    finally:
-        conn.close()
 
 
 def get_latest_price_snapshot(before_date=None, db_path=None) -> dict | None:
-    conn = connect(db_path, read_only=True)
-    try:
+    with closing(connect(db_path, read_only=True)) as conn:
         if before_date:
             row = conn.execute(
                 "SELECT id,import_date,item_count FROM price_snapshots "
@@ -1025,13 +951,10 @@ def get_latest_price_snapshot(before_date=None, db_path=None) -> dict | None:
             ).fetchall()
         ]
         return result
-    finally:
-        conn.close()
 
 
 def list_price_snapshots(db_path=None) -> list[dict]:
-    conn = connect(db_path, read_only=True)
-    try:
+    with closing(connect(db_path, read_only=True)) as conn:
         return [
             dict(row)
             for row in conn.execute(
@@ -1039,13 +962,10 @@ def list_price_snapshots(db_path=None) -> list[dict]:
                 "ORDER BY import_date DESC,id DESC"
             ).fetchall()
         ]
-    finally:
-        conn.close()
 
 
 def get_slow_movers(date_from: str, date_to: str, db_path=None) -> list[dict]:
-    conn = connect(db_path, read_only=True)
-    try:
+    with closing(connect(db_path, read_only=True)) as conn:
         slow_movers = [
             dict(row)
             for row in conn.execute(
@@ -1078,8 +998,6 @@ def get_slow_movers(date_from: str, date_to: str, db_path=None) -> list[dict]:
             ).fetchall()
         ]
         return slow_movers
-    finally:
-        conn.close()
 
 
 def collect_reconciliation_snapshot(db_path=None, *, conn=None) -> dict:
@@ -1366,19 +1284,15 @@ def collect_reconciliation_snapshots(db_path=None, *, conn=None) -> tuple[dict, 
             collect_reconciliation_snapshot(conn=conn),
             collect_finance_reconciliation_snapshot(conn=conn),
         )
-    conn = connect(db_path, read_only=True)
-    try:
+    with closing(connect(db_path, read_only=True)) as conn:
         conn.execute("BEGIN")
         return collect_reconciliation_snapshots(conn=conn)
-    finally:
-        conn.close()
 
 
 def shipment_sn_index(db_path=None):
     """One snapshot per shipment form, exact membership only. Rechecked on submit."""
     from src.models.inventory_repository import normalize_sn_list, shipped_sn_keys
-    conn = connect(db_path, read_only=True)
-    try:
+    with closing(connect(db_path, read_only=True)) as conn:
         conn.execute("BEGIN")
         index = {}
         for row in conn.execute("""
@@ -1388,8 +1302,6 @@ def shipment_sn_index(db_path=None):
             for sn in normalize_sn_list(row["sn_list"]):
                 index.setdefault(sn, set()).add(row["id"])
         return index, shipped_sn_keys(conn)
-    finally:
-        conn.close()
 
 
 def find_sn_batch_matches(sn: str, db_path=None) -> list[dict]:
@@ -1401,8 +1313,7 @@ def find_sn_batch_matches(sn: str, db_path=None) -> list[dict]:
     """
     from src.models.inventory_repository import normalize_sn_list
 
-    conn = connect(db_path, read_only=True)
-    try:
+    with closing(connect(db_path, read_only=True)) as conn:
         rows = conn.execute(
             """
             SELECT b.id,b.product_id,b.remaining,b.quantity,b.sn_list,p.series,p.cpu
@@ -1414,114 +1325,8 @@ def find_sn_batch_matches(sn: str, db_path=None) -> list[dict]:
             (f"%{sn}%",),
         ).fetchall()
         return [dict(row) for row in rows if sn in normalize_sn_list(row["sn_list"])]
-    finally:
-        conn.close()
 
 
-def get_sn_lifecycle(sn: str, db_path=None) -> dict:
-    """Read the evidence-backed lifecycle of one exact SN without mutations."""
-    from src.models.inventory_repository import normalize_sn_list, duplicate_active_shipped_sns
-
-    serial = (sn or "").strip()
-    if not serial:
-        return {"sn": "", "events": [], "status": "未输入", "evidence": []}
-    conn = connect(db_path, read_only=True)
-    try:
-        evidence: list[str] = []
-        source_rows = conn.execute(
-            """
-            SELECT b.id,b.product_id,b.remaining,b.quantity,b.sn_list,p.series,p.cpu
-            FROM batches b JOIN products p ON p.id=b.product_id
-            WHERE b.deleted_at IS NULL AND p.deleted_at IS NULL AND b.sn_list LIKE ?
-            ORDER BY b.id
-            """, (f"%{serial}%",)
-        ).fetchall()
-        sources = [dict(row) for row in source_rows if serial in normalize_sn_list(row["sn_list"])]
-        if len(sources) > 1:
-            evidence.append("SN在多个在库批次中出现：" + "、".join(f"批次#{row['id']}" for row in sources))
-        if serial in duplicate_active_shipped_sns(conn):
-            evidence.append("SN同时出现在多个未释放的出库分配中")
-
-        events: list[dict] = []
-        movement_rows = conn.execute(
-            """
-            SELECT im.id,im.movement_date,im.created_at,im.movement_type,im.batch_id,
-                   b.product_id,p.series,p.cpu,sa.id AS shipment_allocation_id,
-                   ss.quote_id,c.name AS customer_name,
-                   COALESCE((SELECT MAX(ol.id) FROM operation_logs ol
-                             WHERE ol.table_name=CASE WHEN im.movement_type='purchase_receipt'
-                                                       THEN 'batches' ELSE 'quotes' END
-                               AND ol.record_id=CASE WHEN im.movement_type='purchase_receipt'
-                                                    THEN im.batch_id ELSE ss.quote_id END), im.id) AS sequence,
-                   im.sn_list
-            FROM inventory_movements im
-            JOIN batches b ON b.id=im.batch_id
-            JOIN products p ON p.id=b.product_id
-            LEFT JOIN shipment_allocations sa ON sa.id=im.shipment_allocation_id
-            LEFT JOIN shipment_snapshots ss ON ss.id=sa.shipment_snapshot_id
-            LEFT JOIN quotes q ON q.id=ss.quote_id
-            LEFT JOIN customers c ON c.id=q.customer_id
-            WHERE im.movement_type IN ('purchase_receipt','sales_shipment')
-              AND im.sn_list LIKE ?
-            """, (f"%{serial}%",)
-        ).fetchall()
-        for row in movement_rows:
-            item = dict(row)
-            if serial not in normalize_sn_list(item["sn_list"]):
-                continue
-            kind = "入库" if item["movement_type"] == "purchase_receipt" else "出库"
-            events.append({
-                "kind": kind, "business_date": item["movement_date"],
-                "record_time": item["created_at"], "sequence": item["sequence"],
-                "event_id": item["id"], "batch_id": item["batch_id"],
-                "quote_id": item["quote_id"], "customer_name": item["customer_name"] or "",
-                "series": item["series"], "cpu": item["cpu"] or "", "restock": None,
-            })
-        return_rows = conn.execute(
-            """
-            SELECT ra.id,sr.id AS return_id,sr.return_date,sr.created_at,ra.restock_quantity,
-                   sa.batch_id,ss.quote_id,c.name AS customer_name,b.product_id,p.series,p.cpu,
-                   COALESCE((SELECT MAX(ol.id) FROM operation_logs ol
-                             WHERE ol.table_name='sales_returns' AND ol.record_id=sr.id), ra.id) AS sequence,
-                   ra.sn_list
-            FROM sales_return_allocations ra
-            JOIN sales_returns sr ON sr.id=ra.sales_return_id
-            JOIN shipment_allocations sa ON sa.id=ra.shipment_allocation_id
-            JOIN shipment_snapshots ss ON ss.id=sa.shipment_snapshot_id
-            JOIN batches b ON b.id=sa.batch_id
-            JOIN products p ON p.id=b.product_id
-            LEFT JOIN quotes q ON q.id=ss.quote_id
-            LEFT JOIN customers c ON c.id=q.customer_id
-            WHERE ra.sn_list LIKE ?
-            """, (f"%{serial}%",)
-        ).fetchall()
-        for row in return_rows:
-            item = dict(row)
-            if serial not in normalize_sn_list(item["sn_list"]):
-                continue
-            events.append({
-                "kind": "销售退货" if item["restock_quantity"] else "销售退货（不回库）",
-                "business_date": item["return_date"], "record_time": item["created_at"],
-                "sequence": item["sequence"], "event_id": item["return_id"],
-                "batch_id": item["batch_id"], "quote_id": item["quote_id"],
-                "customer_name": item["customer_name"] or "", "series": item["series"],
-                "cpu": item["cpu"] or "", "restock": bool(item["restock_quantity"]),
-            })
-        events.sort(key=lambda item: (
-            item["business_date"], item["record_time"] or "", item["sequence"], item["event_id"]
-        ))
-        if sources and not any(event["kind"] == "入库" for event in events):
-            evidence.append("批次记录包含该SN，但缺少可确认的入库事件")
-        if not events:
-            status = "未找到"
-        elif evidence:
-            status = "未知/异常"
-        elif events[-1]["kind"] == "入库" or events[-1].get("restock"):
-            status = "在库"
-        elif events[-1].get("restock") is False:
-            status = "退货未回库"
-        else:
-            status = "已出库"
-        return {"sn": serial, "events": events, "status": status, "evidence": evidence}
-    finally:
-        conn.close()
+def get_sn_lifecycle(sn: str, db_path=None, *, product_id=None) -> dict:
+    from src.models.search_queries import lifecycle
+    return lifecycle(sn, db_path, product_id=product_id)

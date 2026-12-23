@@ -2,6 +2,7 @@
 import re
 from uuid import uuid4
 
+from src.ui.controls import DraftDialog
 from PyQt6.QtCore import QDate, Qt
 from PyQt6.QtWidgets import (
     QComboBox, QDateEdit, QDialog, QFormLayout, QHBoxLayout, QHeaderView, QLineEdit,
@@ -81,7 +82,7 @@ def _summary(preview):
     return f"{_impact_text(preview.funds)}\n{items}　未分配 {money(preview.unapplied_cents)}"
 
 
-class PaymentDialog(QDialog):
+class PaymentDialog(DraftDialog):
     def __init__(self, parent, service, *, customer, owner_id, quote_id=None, payment=None):
         super().__init__(parent)
         self.service = service
@@ -246,7 +247,7 @@ class PaymentDialog(QDialog):
             history = DailyFlow(self, self.service.db_path)
             history.day.setDate(self.day.date())
             history.exec()
-            self.reject()
+            self.done(QDialog.DialogCode.Rejected)
             return
         except ServiceError as exc:
             self.invalidate()
@@ -255,7 +256,7 @@ class PaymentDialog(QDialog):
         except Exception as exc:
             diagnostics.handled(exc)
             QMessageBox.warning(self, "请核对流水", "结果待确认，请先核对原流水，勿重复提交。")
-            self.reject()
+            self.done(QDialog.DialogCode.Rejected)
             return
         finally:
             self.busy = False
@@ -342,7 +343,7 @@ def document_picker(parent, layout, db_path):
     return populate
 
 
-def show_receipt(parent, service, payment_id, *, saved=False):
+def show_receipt(parent, service, payment_id, *, saved=False, party=None):
     dialog = QDialog(parent)
     dialog.setWindowTitle(("已保存 · " if saved else "") + f"收付款回执 #{payment_id}")
     dialog.resize(650, 440)
@@ -356,6 +357,19 @@ def show_receipt(parent, service, payment_id, *, saved=False):
     view, reload_btn, close = (QPushButton(label) for label in ("查看流水", "重新加载详情", "完成"))
     for button in (view, reload_btn, close):
         buttons.addWidget(button)
+
+    if party:
+        customer, owner = party
+        more = QPushButton("客户对账单" if customer else "查看供应商应付")
+        buttons.insertWidget(1,more)
+        def open_party():
+            from src.ui.workflow import statement
+            from src.ui.search import show_detail
+            if customer:
+                statement(dialog,owner)
+            else:
+                show_detail(dialog,"供应商",owner,service.db_path)
+        more.clicked.connect(open_party)
 
     def load():
         view.setEnabled(False)
@@ -382,5 +396,5 @@ def show_receipt(parent, service, payment_id, *, saved=False):
 def run_payment(parent, service, refresh, **kwargs):
     dialog = PaymentDialog(parent, service, **kwargs)
     if dialog.exec() and dialog.saved_id:
-        show_receipt(parent, service, dialog.saved_id, saved=True)
+        show_receipt(parent, service, dialog.saved_id, saved=True, party=(kwargs["customer"], kwargs["owner_id"]))
         refresh_saved_document(parent, refresh)
