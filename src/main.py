@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import (
     QFrame, QHeaderView, QAbstractItemView, QCheckBox, QGroupBox,
     QGridLayout, QMenu, QMenuBar, QStatusBar,
 )
-from PyQt6.QtCore import Qt, QDate
+from PyQt6.QtCore import Qt, QDate, QEvent
 from PyQt6.QtGui import QAction, QClipboard, QColor
 
 # 确保能找到 src 包
@@ -736,6 +736,10 @@ def _event_loop(app, window):
     result = app.exec()
     if getattr(window, "restart_requested", False) is True:
         app.restart_requested = True
+    # Table callbacks can retain the window past QApplication teardown. Drain
+    # only this window's deferred deletion, after reading its restart request.
+    window.deleteLater()
+    app.sendPostedEvents(window, QEvent.Type.DeferredDelete)
     return result
 
 

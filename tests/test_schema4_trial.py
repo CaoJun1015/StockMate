@@ -1,5 +1,6 @@
 import os
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -166,6 +167,54 @@ class Schema4TrialTests(unittest.TestCase):
         self.assertEqual(database_version_and_integrity(self.target), (SCHEMA_VERSION, "ok"))
         self.assertEqual(database_version_and_integrity(self.source), (4, "ok"))
         self.assertEqual(file_sha256(self.source), before)
+
+    def test_trial_window_released_before_qt_shutdown(self):
+        # Exercise actual Qt and interpreter teardown, even when the suite
+        # already owns a QApplication. Keep a reference like table callbacks do.
+        script = """
+import sys
+from unittest.mock import patch
+from PyQt6 import sip
+from PyQt6.QtCore import QTimer
+from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox
+from src.main import MainWindow, _open_workspace
+
+app = QApplication([])
+windows = []
+def close_trial():
+    window, = [w for w in app.topLevelWidgets() if isinstance(w, MainWindow)]
+    windows.append(window)
+    assert '旧库副本试用' in window.windowTitle()
+    with patch.object(window.quote_panel, 'allow_discard', return_value=False):
+        assert not window.close()
+    window.restart_requested = True
+    assert window.close()
+
+QTimer.singleShot(0, close_trial)
+with patch.object(QFileDialog, 'getOpenFileName', return_value=(sys.argv[1], '')), \\
+     patch.object(QMessageBox, 'question', return_value=QMessageBox.StandardButton.Yes):
+    assert _open_workspace(app) == 0
+assert app.restart_requested and sip.isdeleted(windows[0])
+"""
+        before = file_sha256(self.source)
+        env = dict(os.environ, QT_QPA_PLATFORM="offscreen", DIAOHUO_DATA_DIR=str(self.target.parent))
+        subprocess.run([sys.executable, "-B", "-X", "faulthandler", "-c", script,
+                        str(self.source), "--create-trial"], env=env, timeout=30, check=True)
+        self.assertEqual(database_version_and_integrity(self.target), (SCHEMA_VERSION, "ok"))
+        self.assertEqual(file_sha256(self.source), before)
+
+    def test_failed_migration_backup_reports_cause_and_blocks_trial(self):
+        before = file_sha256(self.source)
+        for cause, message in ((PermissionError("备份目录不可写"), "备份目录不可写"),
+                               (None, "未生成迁移前安全备份")):
+            with self.subTest(message=message), \
+                    patch("src.models.migrations.create_backup", side_effect=cause, return_value=None), \
+                    patch("src.models.migrations._migrate_v4_to_v5") as upgrade, \
+                    self.assertRaisesRegex(DatabaseRestoreError, message):
+                self.choose(QMessageBox.StandardButton.Yes)
+            upgrade.assert_not_called()
+            self.assertFalse(self.target.exists())
+            self.assertEqual(file_sha256(self.source), before)
 
     def test_cancel_and_reconciliation_failure(self):
         self.assertFalse(self.choose(QMessageBox.StandardButton.No))

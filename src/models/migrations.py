@@ -811,9 +811,11 @@ def migrate_database(db_path: str | Path) -> BackupInfo | None:
 
         if version < SCHEMA_VERSION:
             before = _migration_snapshot(conn)
-            conn.close()
+            # Backup uses its own reader. Keep this idle connection valid for
+            # error reporting if the snapshot cannot be verified or published.
             backup = create_backup(path, prefix="pre_migration_v1.17", retain=False)
-            conn = connect(path)
+            if backup is None:
+                raise DatabaseMigrationError("未生成迁移前安全备份，已停止升级")
             conn.execute("BEGIN IMMEDIATE")
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS schema_migrations (
