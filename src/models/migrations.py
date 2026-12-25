@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
@@ -54,7 +55,9 @@ def _add_column(conn: sqlite3.Connection, table: str, definition: str) -> None:
 
 
 def _to_cents(value: object, table: str, record_id: int, column: str) -> int:
-    decimal = Decimal(str(value or 0))
+    if not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise DatabaseMigrationError(f"{table}#{record_id} 的 {column} 缺失或不合法，无法核定金额")
+    decimal = Decimal(str(value))
     cents = decimal * 100
     rounded = cents.quantize(Decimal("1"), rounding=ROUND_HALF_UP)
     # Legacy REAL values may contain tiny IEEE-754 noise (for example
@@ -73,7 +76,7 @@ def _backfill_money(
     source: str,
     target: str,
 ) -> None:
-    for row in conn.execute(f'SELECT id, "{source}" FROM "{table}"'):
+    for row in conn.execute(f'SELECT id, "{source}" FROM "{table}" WHERE "{target}" IS NULL'):
         conn.execute(
             f'UPDATE "{table}" SET "{target}"=? WHERE id=?',
             (_to_cents(row[1], table, row[0], source), row[0]),
@@ -170,45 +173,31 @@ def _needs_v2_schema_repair(conn: sqlite3.Connection) -> bool:
     return missing_columns or missing_tables
 
 
-LEGACY_MONEY_COLUMNS = {
-    "batches": ("purchase_price", "purchase_price_cents"),
-    "quotes": ("quote_price", "quote_price_cents"),
-    "payments": ("amount", "amount_cents"),
-    "customers": ("balance", "balance_cents"),
-    "suppliers": ("balance", "balance_cents"),
-}
+LEGACY_MONEY_COLUMNS = (
+    ("batches", "purchase_price", "purchase_price_cents"),
+    ("quotes", "quote_price", "quote_price_cents"),
+    ("quotes", "received_amount", "received_amount_cents"),
+    ("payments", "amount", "amount_cents"),
+    ("customers", "balance", "balance_cents"),
+    ("suppliers", "balance", "balance_cents"),
+)
 
 
 def _validate_v2_money(conn: sqlite3.Connection) -> None:
     """Refuse to discard a legacy REAL value that differs from its cents value."""
-    pairs = [
-        *(
-            (table, source, target)
-            for table, (source, target) in LEGACY_MONEY_COLUMNS.items()
-        ),
-        ("quotes", "received_amount", "received_amount_cents"),
-    ]
-    # 修复：对 cents 列为 NULL 的行做一次补回填
-    # 处理之前迁移中断导致列已创建但数据未填充的情况
-    for table, source, target in pairs:
-        if source not in _columns(conn, table) or target not in _columns(conn, table):
-            continue
-        for row in conn.execute(
-            f'SELECT id, "{source}" FROM "{table}" WHERE "{target}" IS NULL'
-        ):
-            conn.execute(
-                f'UPDATE "{table}" SET "{target}"=? WHERE id=?',
-                (_to_cents(row[1], table, row[0], source), row[0]),
-            )
-
     problems: list[str] = []
-    for table, source, target in pairs:
+    for table, source, target in LEGACY_MONEY_COLUMNS:
         if source not in _columns(conn, table) or target not in _columns(conn, table):
             problems.append(f"{table}.{source}/{target} 缺失")
             continue
+        _backfill_money(conn, table, source, target)
         for row in conn.execute(f'SELECT id,"{source}","{target}" FROM "{table}"'):
+            # Old nullable REAL columns could be empty alongside an explicit
+            # integer zero. Preserve that zero, but never infer it from two NULLs.
+            if row[source] is None and type(row[target]) is int and row[target] == 0:
+                continue
             expected = _to_cents(row[source], table, row["id"], source)
-            if expected != row[target]:
+            if type(row[target]) is not int or expected != row[target]:
                 problems.append(
                     f"{table}#{row['id']} {source}={row[source]!r}，"
                     f"{target}={row[target]!r}"
@@ -226,14 +215,7 @@ def _validate_v2_money(conn: sqlite3.Connection) -> None:
 def _migrate_v2_to_v3(conn: sqlite3.Connection) -> None:
     """Drop legacy REAL money columns; SQLite performs a transactional rebuild."""
     _validate_v2_money(conn)
-    for table, source in (
-        ("batches", "purchase_price"),
-        ("quotes", "quote_price"),
-        ("quotes", "received_amount"),
-        ("payments", "amount"),
-        ("customers", "balance"),
-        ("suppliers", "balance"),
-    ):
+    for table, source, _ in LEGACY_MONEY_COLUMNS:
         conn.execute(f'ALTER TABLE "{table}" DROP COLUMN "{source}"')
 
     for statement in (
@@ -589,7 +571,7 @@ def _verify_v6_schema(conn: sqlite3.Connection) -> None:
         raise DatabaseMigrationError("schema v6 missing sales_return_allocations")
 
 
-def _migration_snapshot(conn: sqlite3.Connection) -> dict[str, int]:
+def _migration_snapshot(conn: sqlite3.Connection, *, check_rows: bool = False) -> dict[str, int]:
     snapshot = {
         f"count:{table}": int(
             conn.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
@@ -604,16 +586,23 @@ def _migration_snapshot(conn: sqlite3.Connection) -> dict[str, int]:
         )
         if _table_exists(conn, table)
     }
-    money_columns = (
-        ("batches", "purchase_price_cents"),
-        ("quotes", "quote_price_cents"),
-        ("quotes", "received_amount_cents"),
-        ("payments", "amount_cents"),
-        ("customers", "balance_cents"),
-        ("suppliers", "balance_cents"),
-    )
-    for table, column in money_columns:
-        if _table_exists(conn, table) and column in _columns(conn, table):
+    for table, source, column in LEGACY_MONEY_COLUMNS:
+        columns = _columns(conn, table)
+        if check_rows and (source in columns or column in columns):
+            # Legacy ALTER TABLE upgrades may have created the cents column
+            # without populating it. Compare the same IDs before and after v3.
+            yuan = f'"{source}"' if source in columns else "NULL"
+            cents = f'"{column}"' if column in columns else "NULL"
+            total = 0
+            for row_id, old, value in conn.execute(f'SELECT id,{yuan},{cents} FROM "{table}"'):
+                if value is None and source in columns:
+                    value = _to_cents(old, table, row_id, source)
+                if type(value) is not int:
+                    raise DatabaseMigrationError(f"{table}#{row_id} 的 {column} 缺失或不是整数分")
+                snapshot[f"row:{table}#{row_id}.{column}"] = value
+                total += value
+            snapshot[f"sum:{table}.{column}"] = total
+        elif column in columns:
             snapshot[f"sum:{table}.{column}"] = int(
                 conn.execute(
                     f'SELECT COALESCE(SUM("{column}"),0) FROM "{table}"'
@@ -692,12 +681,8 @@ def _migrate_legacy_to_v2(conn: sqlite3.Connection) -> None:
     _add_column(conn, "customers", "balance_cents INTEGER")
     _add_column(conn, "suppliers", "balance_cents INTEGER")
 
-    _backfill_money(conn, "batches", "purchase_price", "purchase_price_cents")
-    _backfill_money(conn, "quotes", "quote_price", "quote_price_cents")
-    _backfill_money(conn, "quotes", "received_amount", "received_amount_cents")
-    _backfill_money(conn, "payments", "amount", "amount_cents")
-    _backfill_money(conn, "customers", "balance", "balance_cents")
-    _backfill_money(conn, "suppliers", "balance", "balance_cents")
+    for table, source, target in LEGACY_MONEY_COLUMNS:
+        _backfill_money(conn, table, source, target)
 
     conn.execute("""
         CREATE TABLE IF NOT EXISTS payment_allocations (
@@ -810,13 +795,13 @@ def migrate_database(db_path: str | Path) -> BackupInfo | None:
             return None
 
         if version < SCHEMA_VERSION:
-            before = _migration_snapshot(conn)
-            # Backup uses its own reader. Keep this idle connection valid for
-            # error reporting if the snapshot cannot be verified or published.
+            # Hold off writers while the backup reader and migration snapshot
+            # inspect the same original rows. No schema/data changes precede them.
+            conn.execute("BEGIN IMMEDIATE")
             backup = create_backup(path, prefix="pre_migration_v1.17", retain=False)
             if backup is None:
                 raise DatabaseMigrationError("未生成迁移前安全备份，已停止升级")
-            conn.execute("BEGIN IMMEDIATE")
+            before = _migration_snapshot(conn, check_rows=version < 3)
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS schema_migrations (
                     version INTEGER PRIMARY KEY,
@@ -903,7 +888,7 @@ def migrate_database(db_path: str | Path) -> BackupInfo | None:
                     ("sn_attribution_reviews",),
                 )
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
-            after = _migration_snapshot(conn)
+            after = _migration_snapshot(conn, check_rows=version < 3)
             changed = {
                 key: (value, after.get(key))
                 for key, value in before.items()

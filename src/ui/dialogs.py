@@ -32,6 +32,7 @@ from src.utils.money import cents_to_decimal, cents_to_yuan, format_yuan
 from src.utils.shipment_flow import parse_sn_input, validate_sn
 from src.models.queries import shipment_sn_index
 from src.ui.inputs import MoneyEdit, guard_inputs, fill_customers, selected_customer
+from src.ui.inputs import TaxRateCombo, parse_tax_rate as _parse_tax_rate
 from src.utils.shipment_flow import inspect_sns
 from src.models.inventory_repository import normalize_sn_list
 
@@ -39,21 +40,6 @@ from src.models.inventory_repository import normalize_sn_list
 from src.ui.utils import _validate_date
 # Compatibility import: keep a single inventory dialog implementation.
 from src.ui.finance_dialogs import BatchDialog
-
-
-def _parse_tax_rate(combo):
-    """解析税率下拉框的值，支持预设选项和手动输入"""
-    data = combo.currentData()
-    if data is not None:
-        return data if data > 0 else None
-    text = combo.currentText().strip().replace("%", "").strip()
-    if not text:
-        return None
-    try:
-        val = float(text)
-        return val / 100.0 if val > 1 else val
-    except ValueError:
-        return None
 
 
 # ============================================================
@@ -834,12 +820,7 @@ class CustomerDialog(DraftDialog):
         self.phone_edit = QLineEdit()
         self.note_edit = QLineEdit()
 
-        self.tax_combo = QComboBox()
-        self.tax_combo.setEditable(True)
-        self.tax_combo.addItem("无", None)
-        self.tax_combo.addItem("8%", 0.08)
-        self.tax_combo.addItem("13%", 0.13)
-        self.tax_combo.setCurrentIndex(0)
+        self.tax_combo = TaxRateCombo()
 
         if customer:
             self.name_edit.setText(customer.get("name", ""))
@@ -847,13 +828,7 @@ class CustomerDialog(DraftDialog):
             self.qq_edit.setText(customer.get("qq", ""))
             self.phone_edit.setText(customer.get("phone", ""))
             self.note_edit.setText(customer.get("note", ""))
-            tax_rate = customer.get("default_tax_rate")
-            if tax_rate is not None:
-                idx = self.tax_combo.findData(tax_rate)
-                if idx >= 0:
-                    self.tax_combo.setCurrentIndex(idx)
-                else:
-                    self.tax_combo.setEditText(f"{int(tax_rate * 100)}%")
+            self.tax_combo.set_rate(customer.get("default_tax_rate"))
 
         layout.addRow("名称:", self.name_edit)
         layout.addRow("微信:", self.wechat_edit)
@@ -871,6 +846,10 @@ class CustomerDialog(DraftDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addRow(buttons)
+
+    def accept(self):
+        if self.tax_combo.check():
+            super().accept()
 
     def get_data(self):
         return {
@@ -923,12 +902,7 @@ class QuoteEditDialog(DraftDialog):
         self.paid_combo.addItems(["否", "是"])
 
         # 价税覆盖层
-        self.tax_combo = QComboBox()
-        self.tax_combo.setEditable(True)
-        self.tax_combo.addItem("无", None)
-        self.tax_combo.addItem("8%", 0.08)
-        self.tax_combo.addItem("13%", 0.13)
-        self.tax_combo.setCurrentIndex(0)
+        self.tax_combo = TaxRateCombo()
         self.purchase_tax_check = QCheckBox("进价含税")
         self.quote_tax_check = QCheckBox("售价含税")
 
@@ -947,24 +921,12 @@ class QuoteEditDialog(DraftDialog):
             idx = self.paid_combo.findText(paid_value)
             if idx >= 0:
                 self.paid_combo.setCurrentIndex(idx)
-            tax_rate = quote.get("tax_rate")
-            if tax_rate is not None:
-                idx = self.tax_combo.findData(tax_rate)
-                if idx >= 0:
-                    self.tax_combo.setCurrentIndex(idx)
-                else:
-                    self.tax_combo.setEditText(f"{int(tax_rate * 100)}%")
+            self.tax_combo.set_rate(quote.get("tax_rate"))
             self.purchase_tax_check.setChecked(quote.get("purchase_tax_inclusive", 0) == 1)
             self.quote_tax_check.setChecked(quote.get("quote_tax_inclusive", 0) == 1)
-        elif customer_id:
-            # 新建报价时自动带入客户默认税率
-            default_tax = get_customer_default_tax_rate(customer_id)
-            if default_tax is not None:
-                idx = self.tax_combo.findData(default_tax)
-                if idx >= 0:
-                    self.tax_combo.setCurrentIndex(idx)
-                else:
-                    self.tax_combo.setEditText(f"{int(default_tax * 100)}%")
+        else:
+            self.customer_combo.currentIndexChanged.connect(self._load_customer_tax)
+            self._load_customer_tax()
 
         layout.addRow("对外报价:", self.price_spin)
         layout.addRow("数量:", self.quantity_spin)
@@ -993,8 +955,12 @@ class QuoteEditDialog(DraftDialog):
     def _load_customers(self):
         fill_customers(self.customer_combo, list_customers())
 
+    def _load_customer_tax(self):
+        customer_id, _ = selected_customer(self.customer_combo)
+        self.tax_combo.set_rate(get_customer_default_tax_rate(customer_id) if customer_id else None)
+
     def _validate_and_accept(self):
-        if not self.price_spin.check():
+        if not self.price_spin.check() or not self.tax_combo.check():
             return
         date_str = self.date_edit.date().toString("yyyy-MM-dd")
         valid, msg = _validate_date(date_str)

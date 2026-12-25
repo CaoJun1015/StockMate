@@ -100,7 +100,7 @@ def run(root):
         panel.batch_table.selectRow(0)
         panel.customer_combo.setCurrentIndex(panel.customer_combo.findData(customer))
         panel.quote_price_spin.setText("299.01")
-        panel._save_and_output(None)
+        panel.save_btn.click()
         grab(w,"quote")
         q = quote(first)
         stock.ship_quote(q, shipped_date=day,sn_list="TEST000001")

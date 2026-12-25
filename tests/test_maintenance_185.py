@@ -362,11 +362,12 @@ class Interaction(Sample):
 
     def test_output_reuse(self):
         panel = self.panel()
-        with patch("src.ui.quote_panel.generate_single_quote_card", return_value="test.png") as generate:
+        with patch.object(QApplication, "clipboard") as clipboard:
+            panel.save_btn.click()
             panel.on_quote_and_copy()
             panel.on_quote_and_copy()
-            panel.on_quote_image()
-            self.assertEqual(generate.call_args.kwargs["quote_price"],"¥ 300.01")
+            self.assertEqual(clipboard.return_value.setText.call_count, 2)
+            self.assertIn("报价: ¥300.01", clipboard.return_value.setText.call_args.args[0])
         self.assertEqual(len(self.state()["quotes"]),1)
         self.assertEqual(self.state()["quotes"][0]["quote_price_cents"],30001)
 
@@ -381,8 +382,8 @@ class Interaction(Sample):
 
     def test_output_failure_retry(self):
         panel = self.panel()
-        with patch("src.ui.quote_panel.generate_single_quote_card", side_effect=OSError("full")):
-            panel.on_quote_image()
+        with patch.object(QApplication, "clipboard", side_effect=OSError("clipboard unavailable")):
+            panel.on_quote_and_copy()
         self.assertIn("输出失败",panel.quote_result.text())
         panel.on_quote_and_copy()
         self.assertEqual(len(self.state()["quotes"]),1)

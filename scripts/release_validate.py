@@ -25,7 +25,7 @@ from scripts.build_installer import compile_installer
 
 
 LOCKED_PACKAGES = (
-    "PyQt6", "pypinyin", "python-docx", "Pillow", "openpyxl", "PyInstaller",
+    "PyQt6", "pypinyin", "python-docx", "openpyxl", "PyInstaller",
 )
 
 

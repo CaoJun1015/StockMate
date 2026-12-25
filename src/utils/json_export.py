@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import json
 import os
-from uuid import uuid4
 from datetime import datetime
+from itertools import count
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any
 
 from src.models.finance_repository import (
@@ -21,27 +22,48 @@ from src.utils.money import yuan_to_cents
 from src.version import APP_VERSION
 
 
+def _publish_new_json(temporary: Path, preferred: Path) -> Path:
+    """Claim a unique name atomically, including when other exports finish concurrently."""
+    for index in count():
+        target = preferred if not index else preferred.with_stem(f"{preferred.stem}_{index}")
+        try:
+            if os.name == "nt":
+                temporary.rename(target)  # Windows refuses an existing destination.
+            else:
+                os.link(temporary, target)
+        except FileExistsError:
+            continue
+        return target
+
+
 def export_all_to_json(output_path=None, db_path=None):
-    if not output_path:
+    """Keep every automatic export. An explicit output path retains replace semantics."""
+    automatic = not output_path
+    now = datetime.now()
+    if automatic:
         desktop = Path(os.path.expanduser("~")) / "Desktop"
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        timestamp = now.strftime("%Y%m%d_%H%M%S")
         output_path = desktop / f"调货助手备份_{timestamp}.json"
     output_path = Path(output_path)
     document = {
         "version": f"v{APP_VERSION}",
         "schema_version": SCHEMA_VERSION,
-        "export_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "export_time": now.strftime("%Y-%m-%d %H:%M:%S"),
         "money_unit": "cents",
         "data": export_backup_data(db_path),
     }
-    temporary = output_path.with_name(f".{output_path.name}.{uuid4().hex}.tmp")
+    stream = NamedTemporaryFile(mode="w", encoding="utf-8", dir=output_path.parent,
+                                prefix=".stockmate-", suffix=".tmp", delete=False)
+    temporary = Path(stream.name)
     try:
-        with temporary.open("w", encoding="utf-8") as stream:
+        with stream:
             json.dump(document, stream, ensure_ascii=False, indent=2)
-        os.replace(temporary, output_path)
-    except Exception:
+        if automatic:
+            output_path = _publish_new_json(temporary, output_path)
+        else:
+            os.replace(temporary, output_path)
+    finally:
         temporary.unlink(missing_ok=True)
-        raise
     return str(output_path)
 
 

@@ -40,6 +40,56 @@ class MoneyEdit(QLineEdit):
         QTimer.singleShot(0, self.selectAll)
 
 
+def parse_tax_rate(combo):
+    """An editable combo can retain the previous item's data after typing."""
+    text = combo.currentText().strip().replace("％", "%")
+    if text in ("", "无"):
+        return None
+    number = text.removesuffix("%").strip()
+    if not re.fullmatch(r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)", number):
+        raise ValueError("请填写税率（如 6.5%），或选择“无”。")
+    rate = Decimal(number)
+    # Preserve unmarked fractional rates (0.065) and whole percentages (6.5).
+    if text.endswith("%") or rate > 1:
+        rate /= 100
+    if rate > 1 or (rate and not float(rate)):
+        raise ValueError("请填写 0% 至 100% 之间的有效税率。")
+    return float(rate)
+
+
+class TaxRateCombo(QComboBox):
+    def __init__(self):
+        super().__init__()
+        self.setEditable(True)
+        self.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.setCompleter(None)
+        self.addItem("无", None)
+        self.addItem("8%", 0.08)
+        self.addItem("13%", 0.13)
+        self.setMinimumContentsLength(7)
+        self.setToolTip("建议带 % 输入，如 1%、6.5%。不带 % 时，0 到 1 按比例解析，大于 1 按百分数解析。")
+
+    def set_rate(self, rate):
+        if rate is None:
+            self.setCurrentIndex(0)
+            self.setEditText(self.itemText(0))
+            return
+        percent = Decimal(str(rate)) * 100
+        text = f"{percent.normalize():f}%"
+        self.setCurrentIndex(self.findText(text))
+        self.setEditText(text)
+
+    def check(self):
+        try:
+            parse_tax_rate(self)
+            return True
+        except ValueError as exc:
+            QMessageBox.warning(self, "请核对税率", str(exc))
+            self.setFocus()
+            self.lineEdit().selectAll()
+            return False
+
+
 class _InputGuard(QObject):
     def eventFilter(self, obj, event):
         if event.type() == QEvent.Type.Wheel and isinstance(obj, (QComboBox, QAbstractSpinBox)):

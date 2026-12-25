@@ -2,7 +2,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
@@ -23,7 +23,7 @@ from src.services.payment_service import PaymentService
 from src.services.product_service import ProductService
 from src.services.return_service import ReturnService
 from src.utils.excel_export import export_quotes_to_excel
-from src.utils.json_export import export_all_to_json
+from src.utils.json_export import export_all_to_json, read_json_backup
 from src.utils.quote_profit import quote_profit
 
 
@@ -216,6 +216,41 @@ class QuoteAndBackupTests(unittest.TestCase):
         restore_database(path,target,backup_format='json')
         self.assertTrue(reconcile_database(target).is_clean)
         self.assertEqual(export_backup_data(target),expected)
+
+    def test_default_json_names_do_not_replace_prior_or_concurrent_snapshots(self):
+        desktop = self.root / "Desktop"
+        desktop.mkdir()
+        with patch("src.utils.json_export.os.path.expanduser", return_value=str(self.root)), \
+                patch("src.utils.json_export.datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 12, 25, 8, 30)
+            before = export_backup_data(self.db)
+            first = Path(export_all_to_json(db_path=self.db))
+            content = first.read_bytes()
+            self.batch(400000)
+            after = export_backup_data(self.db)
+            with ThreadPoolExecutor(4) as pool:
+                others = list(pool.map(lambda _: Path(export_all_to_json(db_path=self.db)), range(4)))
+        self.assertEqual(len({first, *others}), 5)
+        self.assertEqual(set(desktop.iterdir()), {first, *others})
+        self.assertEqual(first.read_bytes(), content)
+        self.check_restore(first, before)
+        for path in others:
+            self.assertEqual(read_json_backup(path)["data"], after)
+        self.check_restore(others[0], after)
+
+    def test_default_json_publish_failure_keeps_old_file_and_cleans_temporary(self):
+        desktop = self.root / "Desktop"
+        desktop.mkdir()
+        with patch("src.utils.json_export.os.path.expanduser", return_value=str(self.root)), \
+                patch("src.utils.json_export.datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 12, 25, 8, 30)
+            first = Path(export_all_to_json(db_path=self.db))
+            content = first.read_bytes()
+            publish = "pathlib.Path.rename" if os.name == "nt" else "os.link"
+            with patch(publish, side_effect=PermissionError("不可写")), self.assertRaises(PermissionError):
+                export_all_to_json(db_path=self.db)
+        self.assertEqual(list(desktop.iterdir()), [first])
+        self.assertEqual(first.read_bytes(), content)
 
     def test_snapshot_during_purchase(self):
         baseline = export_backup_data(self.db)

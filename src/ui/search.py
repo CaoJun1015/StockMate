@@ -25,7 +25,7 @@ def action_list(kind, data):
     if kind == "报价":
         if data["status"] == "已取消":
             return []
-        actions = ["复制报价","生成报价图片"]
+        actions = ["复制报价"]
         if enabled and data["status"] in ("待确认", "已报价"):
             actions.append("办理出库")
         if data["due"] and data["customer_id"]:

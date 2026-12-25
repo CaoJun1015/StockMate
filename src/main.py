@@ -63,7 +63,6 @@ from src.models.schema import SCHEMA_VERSION
 from src.services.reconciliation_service import ReconciliationService
 from src.services.historical_repair_service import HistoricalRepairService
 from src.version import APP_DISPLAY_NAME, APP_VERSION
-from src.utils.image_gen import generate_quote_image, generate_single_quote_card, WATERMARK_TEXT
 from src.utils.excel_export import export_quotes_to_excel
 from src.utils.follow_up import get_stale_quotes, format_reminder_text
 from src.utils.monthly_report import get_monthly_report, format_report_text
@@ -106,9 +105,6 @@ class MainWindow(QMainWindow):
         self.search_edit.textChanged.connect(self.on_search)
         self.search_edit.setMinimumWidth(250)
 
-        self.broadcast_btn = QPushButton("群发图片")
-        self.broadcast_btn.setObjectName("ghostBtn")
-        self.broadcast_btn.clicked.connect(self.on_broadcast)
         self.export_btn = QPushButton("导出 Excel")
         self.export_btn.setObjectName("ghostBtn")
         self.export_btn.clicked.connect(self.on_export_excel)
@@ -172,7 +168,6 @@ class MainWindow(QMainWindow):
 
         data_bar = QHBoxLayout()
         for index, (button, tip) in enumerate((
-            (self.broadcast_btn, "批量生成报价图片"),
             (self.export_btn, "导出报价记录 Excel"),
             (self.statement_btn, "生成客户对账单"),
             (self.export_json_btn, "导出完整 JSON 备份"),
@@ -182,7 +177,7 @@ class MainWindow(QMainWindow):
             button.setToolTip(tip)
             button.setStatusTip(tip)
             data_bar.addWidget(button)
-            if index in (1, 4):
+            if index in (0, 3):
                 _add_sep(data_bar)
         data_bar.insertSpacing(0, 4)
         data_bar.addWidget(self.return_btn)
@@ -678,15 +673,6 @@ class MainWindow(QMainWindow):
     def on_shipment_flow(self):
         self.record_tab.on_shipment_flow()
 
-    # -------------------------------------------------------
-    # 群发图片
-    # -------------------------------------------------------
-    def on_broadcast(self):
-        self.record_tab.on_broadcast()
-
-    # -------------------------------------------------------
-    # 群发图片（委托到 RecordTab）
-    # -------------------------------------------------------
     @guarded_action
     def on_export_excel(self):
         self.record_tab.on_export_excel()

@@ -71,6 +71,20 @@ class Workflow(Sample):
         self.assertTrue(hit.deleted)
         self.assertFalse(action_list(hit.kind, read_detail(self.db, hit.kind, number)))
 
+    def test_quote_actions_keep_text_and_excel_without_image_generation(self):
+        window = self.window()
+        self.assertFalse(hasattr(window, "broadcast_btn"))
+        self.assertFalse(hasattr(window.quote_panel, "quote_img_btn"))
+        self.assertTrue(window.export_btn.isEnabled())
+        number = self.orders.create_quote(**self.new_quote(self.batch()))
+        data = read_detail(self.db, "报价", number)
+        self.assertEqual(action_list("报价", data), ["复制报价", "办理出库"])
+        dialog = SearchWindow(window, self.db, detail_only=True)
+        with patch.object(QApplication, "clipboard") as clipboard:
+            dispatch(window, dialog, Hit("报价", number, ""), "复制报价")
+            self.assertIn("¥200.01", clipboard.return_value.setText.call_args.args[0])
+        self.assertEqual(len(self.state()["quotes"]), 1)
+
     def test_same_serial_different_models(self):
         other = ProductService(self.db).create(series="同码")
         self.ship(self.serial())

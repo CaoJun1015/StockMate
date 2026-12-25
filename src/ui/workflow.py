@@ -81,16 +81,11 @@ def choose_model(parent):
         return options.get(chosen)
 
 
-def output_quote(panel, data, image):
-    from src.utils.image_gen import generate_single_quote_card
+def copy_quote(panel, data):
     specs = {k:data["model"][k] or "" for k in ("series","cpu","ram","storage","gpu","screen","note")}
     name = next((h.label for h in data["links"] if h.kind=="客户"),"")
     price = cents_to_decimal(data["quote_price_cents"])
     quantity = data["quote_quantity"]
-    if image:
-        path = generate_single_quote_card(**specs,customer_name=name,quote_quantity=quantity,
-            quote_price=f"¥ {price:,.2f}",total_price=f"¥ {price*quantity:,.2f}")
-        return f"图片已生成　{path}"
     QApplication.clipboard().setText(panel._format_quote_text(specs,price,name,quantity))
     return "已复制报价"
 
@@ -145,8 +140,8 @@ def dispatch(main, dialog, hit, label):
             dialog.feedback.setText("记录已变化，请重新核对。")
             return
         panel = main.quote_panel
-        if label in ("复制报价","生成报价图片"):
-            dialog.feedback.setText(output_quote(panel,data,label=="生成报价图片"))
+        if label == "复制报价":
+            dialog.feedback.setText(copy_quote(panel, data))
             return
         if label == "对账单":
             statement(dialog,hit.number)

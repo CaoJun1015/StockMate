@@ -22,7 +22,7 @@ def write_identity(root, work):
                 source_commit=git("rev-parse", "HEAD").decode(),
                 dirty=bool(git("status", "--porcelain")), source_sha256=digest.hexdigest(),
                 build_time=datetime.now(timezone.utc).isoformat(), locations=sorted(code_locations()),
-                dependencies={pkg: version(pkg) for pkg in ("PyQt6", "PyQt6-Qt6", "Pillow", "openpyxl", "PyInstaller")})
+                dependencies={pkg: version(pkg) for pkg in ("PyQt6", "PyQt6-Qt6", "openpyxl", "PyInstaller")})
     work.mkdir(parents=True, exist_ok=True)
     path = work / "build_info.json"
     path.write_text(json.dumps(info), encoding="utf-8")

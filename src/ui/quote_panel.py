@@ -29,12 +29,12 @@ from src.services.exceptions import ServiceError
 from src.services.inventory_service import InventoryService
 from src.services.order_service import OrderService
 from src.services.return_service import ReturnService
-from src.utils.image_gen import generate_single_quote_card, WATERMARK_TEXT
-
-from src.ui.dialogs import _parse_tax_rate
 from src.ui.finance_dialogs import BatchDialog, ReturnDialog
-from src.ui.inputs import MoneyEdit, guard_inputs, selected_customer, fill_customers
+from src.ui.inputs import MoneyEdit, TaxRateCombo, guard_inputs, selected_customer, fill_customers, parse_tax_rate
 from src.ui.utils import NumericTableWidgetItem, refreshing_table
+
+
+QUOTE_SIGNATURE = "济南众诺伟业 18953180609"
 
 
 class QuotePanel(QWidget):
@@ -140,11 +140,7 @@ class QuotePanel(QWidget):
         self.quote_copy_btn = QPushButton("报价并复制文本")
         self.quote_copy_btn.setObjectName("primaryBtn")
         self.quote_copy_btn.clicked.connect(self.on_quote_and_copy)
-        self.quote_img_btn = QPushButton("生成报价图片")
-        self.quote_img_btn.setObjectName("ghostBtn")
-        self.quote_img_btn.clicked.connect(self.on_quote_image)
         btn_row2.addWidget(self.quote_copy_btn)
-        btn_row2.addWidget(self.quote_img_btn)
         self.new_like_btn = QPushButton("新建同款")
         self.new_like_btn.clicked.connect(self._new_quote)
         self.new_like_btn.hide()
@@ -152,7 +148,7 @@ class QuotePanel(QWidget):
         self.view_quote_btn.clicked.connect(self._show_saved_quote)
         self.view_quote_btn.hide()
         self.save_btn = QPushButton("保存报价")
-        self.save_btn.clicked.connect(lambda: self._save_and_output(None))
+        self.save_btn.clicked.connect(lambda: self._save_quote(copy_text=False))
         btn_row2.insertWidget(0, self.save_btn)
         self.ship_btn = QPushButton("办理出库")
         self.ship_btn.setObjectName("primaryBtn")
@@ -175,12 +171,7 @@ class QuotePanel(QWidget):
         # 价税覆盖层（独立行，右对齐）
         tax_row = QHBoxLayout()
         tax_row.addWidget(QLabel("税率:"))
-        self.tax_combo = QComboBox()
-        self.tax_combo.setEditable(True)
-        self.tax_combo.addItem("无", None)
-        self.tax_combo.addItem("8%", 0.08)
-        self.tax_combo.addItem("13%", 0.13)
-        self.tax_combo.setCurrentIndex(0)
+        self.tax_combo = TaxRateCombo()
         tax_row.addWidget(self.tax_combo)
         self.purchase_tax_check = QCheckBox("进价含税")
         tax_row.addWidget(self.purchase_tax_check)
@@ -198,7 +189,7 @@ class QuotePanel(QWidget):
             return True
         if not (self._unknown_quote or self.quote_price_spin.text() not in ("","0")
                 or self.quote_quantity_spin.value()!=1 or self.quote_remark_edit.text()
-                or self.customer_combo.currentText() or self.tax_combo.currentIndex()!=0
+                or self.customer_combo.currentText() or self.tax_combo.currentText().strip() not in ("", "无")
                 or self.purchase_tax_check.isChecked() or self.quote_tax_check.isChecked()):
             return True
         prompt = ("保存结果待确认，已核对原单并放弃当前输入？" if self._unknown_quote else "报价尚未保存，放弃当前输入？")
@@ -213,7 +204,7 @@ class QuotePanel(QWidget):
         self.quote_price_spin.setValue(0)
         self.quote_quantity_spin.setValue(1)
         self.quote_remark_edit.clear()
-        self.tax_combo.setCurrentIndex(0)
+        self.tax_combo.set_rate(None)
         self.purchase_tax_check.setChecked(False)
         self.quote_tax_check.setChecked(False)
         self.quote_result.clear()
@@ -335,28 +326,19 @@ class QuotePanel(QWidget):
     def _update_quote_actions(self):
         reuse = self._saved_quote and self._saved_quote[0] == self._signature()
         self.quote_copy_btn.setText("再次复制" if reuse else "报价并复制文本")
-        self.quote_img_btn.setText("生成报价图片" if reuse else "保存并生成图片")
         self.view_quote_btn.setVisible(bool(reuse))
         self.save_btn.setVisible(not reuse)
         self.save_btn.setEnabled(not self._saving_quote and not self._unknown_quote)
         self.ship_btn.setVisible(bool(reuse and not self._saving_quote and self._saved_quote[1] not in self._shipped_quotes))
         self.new_like_btn.setVisible(bool(reuse or self._unknown_quote))
-        for button in (self.quote_copy_btn, self.quote_img_btn):
-            button.setEnabled(not self._saving_quote and not self._unknown_quote)
+        self.quote_copy_btn.setEnabled(not self._saving_quote and not self._unknown_quote)
         if not reuse and not self._unknown_quote:
             self.quote_result.clear()
 
     def _on_customer_changed(self):
         """客户切换时自动填充默认税率"""
-        customer_id = self.customer_combo.currentData()
-        if customer_id:
-            default_tax = get_customer_default_tax_rate(customer_id)
-            if default_tax is not None:
-                idx = self.tax_combo.findData(default_tax)
-                if idx >= 0:
-                    self.tax_combo.setCurrentIndex(idx)
-                else:
-                    self.tax_combo.setEditText(f"{int(default_tax * 100)}%")
+        customer_id, _ = selected_customer(self.customer_combo)
+        self.tax_combo.set_rate(get_customer_default_tax_rate(customer_id) if customer_id else None)
 
     @tracked("receipt", query=False)
     @guarded_action
@@ -520,17 +502,15 @@ class QuotePanel(QWidget):
         dialog.exec()
 
     def on_quote_and_copy(self):
-        self._save_and_output(False)
+        self._save_quote(copy_text=True)
 
-    def on_quote_image(self):
-        self._save_and_output(True)
-
-    def _save_and_output(self, image):
+    def _save_quote(self, *, copy_text):
         if self._saving_quote or self._unknown_quote:
             return
         self._saving_quote = True
         self._update_quote_actions()
-        (self.quote_img_btn if image else self.quote_copy_btn).setText("处理中…")
+        if copy_text:
+            self.quote_copy_btn.setText("处理中…")
         try:
             if self._saved_quote and self._saved_quote[0] == self._signature():
                 _, number, specs, price, quantity, name = self._saved_quote
@@ -553,7 +533,7 @@ class QuotePanel(QWidget):
                         batch_id=batch, customer_id=customer_id, customer_name=name,
                         quote_price_cents=yuan_to_cents(price, strict=True), quote_quantity=quantity,
                         quote_date=datetime.now().date().isoformat(), remark=remark,
-                        tax_rate=_parse_tax_rate(self.tax_combo), purchase_tax_inclusive=purchase_tax,
+                        tax_rate=parse_tax_rate(self.tax_combo), purchase_tax_inclusive=purchase_tax,
                         quote_tax_inclusive=quote_tax)
                 except ServiceError as exc:
                     QMessageBox.warning(self, "报价未保存", str(exc))
@@ -577,20 +557,15 @@ class QuotePanel(QWidget):
                         diagnostics.handled(exc)
                         self.quote_result.setText(f"报价 #{number} 已保存，请先核对关联客户。")
                         return
-            self.quote_result.setText(f"报价 #{number} 已保存，可重复复制或生成图片。")
+            self.quote_result.setText(f"报价 #{number} 已保存，可重复复制。")
             if hasattr(self.window(), "refresh_after_write"):
                 self.window().record_tab.refresh_records(defer_refresh=True)
-            if image is None:
+            if not copy_text:
                 return
             try:
-                if image:
-                    output = generate_single_quote_card(**specs, customer_name=name, quote_quantity=quantity,
-                        quote_price=f"¥ {price:,.2f}", total_price=f"¥ {price*quantity:,.2f}")
-                    self.quote_result.setText(f"报价 #{number} 已保存，图片已生成：{output}")
-                else:
-                    QApplication.clipboard().setText(self._format_quote_text(specs, price, name, quantity))
-                    if hasattr(self.window(), "statusBar"):
-                        self.window().statusBar().showMessage("报价已复制", 2500)
+                QApplication.clipboard().setText(self._format_quote_text(specs, price, name, quantity))
+                if hasattr(self.window(), "statusBar"):
+                    self.window().statusBar().showMessage("报价已复制", 2500)
             except Exception as exc:
                 diagnostics.handled(exc)
                 self.quote_result.setText(f"报价 #{number} 已保存，输出失败。可直接重试输出。")
@@ -602,7 +577,7 @@ class QuotePanel(QWidget):
         if not self.current_product_id:
             QMessageBox.warning(self, "提示", "请先在左侧选择机型")
             return False
-        if not self.quote_price_spin.check(positive=True):
+        if not self.quote_price_spin.check(positive=True) or not self.tax_combo.check():
             return False
         row = self.batch_table.currentRow()
         if row < 0:
@@ -649,5 +624,5 @@ class QuotePanel(QWidget):
         text = f"{spec}\n{price_text}"
         if customer_name:
             text = f"{customer_name}\n{text}"
-        text += f"\n{WATERMARK_TEXT}"
+        text += f"\n{QUOTE_SIGNATURE}"
         return text

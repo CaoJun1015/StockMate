@@ -9,7 +9,7 @@ from PyQt6.QtWidgets import (
     QPushButton, QLineEdit, QLabel, QComboBox, QTextEdit,
     QMessageBox, QDialog,
     QSpinBox, QDateEdit, QDialogButtonBox,
-    QFrame, QHeaderView, QAbstractItemView, QCheckBox, QGroupBox,
+    QFrame, QHeaderView, QAbstractItemView, QGroupBox,
     QApplication,
 )
 from PyQt6.QtCore import Qt, QDate, QTimer
@@ -24,7 +24,6 @@ from src.models.queries import (
     get_batch_detail,
     get_quote_detail,
     list_batches,
-    list_products,
     list_shipment_allocations,
     search_quotes, quote_page,
 )
@@ -34,7 +33,6 @@ from src.services.order_service import OrderService
 from src.services.payment_service import PaymentService
 from src.services.product_service import ProductService
 from src.services.return_service import ReturnService
-from src.utils.image_gen import generate_quote_image, generate_single_quote_card, WATERMARK_TEXT
 from src.utils.excel_export import export_quotes_to_excel
 from src.utils.follow_up import get_stale_quotes, format_reminder_text
 from src.utils.monthly_report import get_monthly_report, format_report_text
@@ -745,76 +743,6 @@ class RecordTab(QWidget):
         buttons.accepted.connect(dlg.accept)
         layout.addWidget(buttons)
         dlg.exec()
-
-    # -------------------------------------------------------
-    # 群发图片
-    # -------------------------------------------------------
-    def on_broadcast(self):
-        products = list_products()
-        if not products:
-            QMessageBox.warning(self, "提示", "还没有机型数据，请先新增机型")
-            return
-
-        # 弹出选择对话框
-        dlg = QDialog(self)
-        dlg.setWindowTitle("选择要群发的机型")
-        dlg.setMinimumSize(600, 500)
-        layout = QVBoxLayout(dlg)
-
-        label = QLabel("勾选要生成的机型（默认全选）：")
-        layout.addWidget(label)
-
-        table = QTableWidget()
-        table.setAlternatingRowColors(True)
-        table.setColumnCount(7)
-        table.setHorizontalHeaderLabels(["选中", "系列", "CPU", "内存", "硬盘", "显卡", "备注"])
-        table.setRowCount(len(products))
-        checkboxes = []
-        for i, p in enumerate(products):
-            cb = QCheckBox()
-            cb.setChecked(True)
-            checkboxes.append(cb)
-            w = QWidget()
-            w_layout = QHBoxLayout(w)
-            w_layout.addWidget(cb)
-            w_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            w_layout.setContentsMargins(0, 0, 0, 0)
-            table.setCellWidget(i, 0, w)
-            table.setItem(i, 1, QTableWidgetItem(p.get("series", "")))
-            table.setItem(i, 2, QTableWidgetItem(p.get("cpu", "")))
-            table.setItem(i, 3, QTableWidgetItem(p.get("ram", "")))
-            table.setItem(i, 4, QTableWidgetItem(p.get("storage", "")))
-            table.setItem(i, 5, QTableWidgetItem(p.get("gpu", "")))
-            table.setItem(i, 6, QTableWidgetItem(p.get("note", "")))
-
-        table.horizontalHeader().setStretchLastSection(True)
-        layout.addWidget(table)
-
-        btn_layout = QHBoxLayout()
-        select_all_btn = QPushButton("全选")
-        unselect_all_btn = QPushButton("取消全选")
-        select_all_btn.clicked.connect(lambda: [cb.setChecked(True) for cb in checkboxes])
-        unselect_all_btn.clicked.connect(lambda: [cb.setChecked(False) for cb in checkboxes])
-        btn_layout.addWidget(select_all_btn)
-        btn_layout.addWidget(unselect_all_btn)
-        btn_layout.addStretch()
-
-        gen_btn = QPushButton("生成群发图片")
-        gen_btn.setObjectName("successBtn")
-        gen_btn.clicked.connect(dlg.accept)
-        btn_layout.addWidget(gen_btn)
-        layout.addLayout(btn_layout)
-
-        if dlg.exec():
-            selected = []
-            for i, cb in enumerate(checkboxes):
-                if cb.isChecked() and i < len(products):
-                    selected.append(products[i])
-            if not selected:
-                QMessageBox.warning(self, "提示", "请至少选择一个机型")
-                return
-            paths = generate_quote_image(selected)
-            QMessageBox.information(self, "生成完成", f"已生成 {len(paths)} 张图片:\n" + "\n".join(paths))
 
     # -------------------------------------------------------
     # 导出 Excel
