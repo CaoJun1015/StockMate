@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import sqlite3
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
@@ -107,6 +108,47 @@ class LegacyMoneyTests(TestCase):
         with closing(sqlite3.connect(db)) as conn:
             conn.execute("ALTER TABLE customers DROP COLUMN default_tax_rate")
         self.assert_rollback(db)
+
+    def test_migration_process_exit_preserves_source_and_allows_retry(self):
+        # Leave a real open SQLite transaction behind in a disposable child process.
+        script = """
+import os
+import sys
+from src.models import migrations
+
+step, path = sys.argv[1:]
+original = getattr(migrations, step)
+def interrupt(conn):
+    original(conn)
+    if conn.in_transaction:
+        os._exit(86)
+setattr(migrations, step, interrupt)
+migrations.migrate_database(path)
+"""
+        for step in ("_migrate_v2_to_v3", "_migrate_v6_to_v7"):
+            with self.subTest(step=step):
+                values = list(range(-1000, 1001))
+                db = self.seed([(n / 100, None if n % 3 else n) for n in values])
+                before = self.snapshot(db)
+                child = subprocess.run([sys.executable, "-B", "-c", script, step, str(db)], timeout=45)
+                self.assertEqual(child.returncode, 86)
+                # Open normally first to allow SQLite journal recovery.
+                with closing(sqlite3.connect(db)) as conn:
+                    self.assertEqual(conn.execute("PRAGMA integrity_check").fetchone(), ("ok",))
+                self.assertEqual(database_version_and_integrity(db), (2, "ok"))
+                self.assertEqual(self.snapshot(db), before)
+                first, = (db.parent / "backup").glob("pre_migration*.db")
+                self.assertEqual(self.snapshot(first), before)
+                digest = file_sha256(first)
+                retry = migrations.migrate_database(db)
+                self.check_backup(retry, before)
+                self.assertNotEqual(retry.path, first)
+                self.assertEqual(file_sha256(first), digest)
+                self.assertEqual(database_version_and_integrity(db), (SCHEMA_VERSION, "ok"))
+                with closing(sqlite3.connect(db)) as conn:
+                    rows = conn.execute("SELECT balance_cents FROM customers ORDER BY id")
+                    self.assertEqual([row[0] for row in rows], values)
+                self.assertIsNone(migrations.migrate_database(db))
 
     def test_equal_and_opposite_changes_after_conversion_are_rejected(self):
         db = self.seed([(0.01, None), (-0.01, None)])

@@ -10,10 +10,11 @@ from unittest.mock import patch
 
 from openpyxl import load_workbook
 
-from src.models.connection import connect, transaction
+from src.models.connection import DatabaseRestoreError, connect, create_backup, file_sha256, transaction
 from src.models.finance_queries import get_finance_dashboard
 from src.models.migrations import migrate_database
 from src.models.queries import quote_page, list_stale_quotes, export_backup_data, list_shipment_allocations, search_quotes
+from src.services import database_service
 from src.services.database_service import restore_database, reconcile_database
 from src.services.finance_service import FinanceService
 from src.services.inventory_service import InventoryService
@@ -216,6 +217,33 @@ class QuoteAndBackupTests(unittest.TestCase):
         restore_database(path,target,backup_format='json')
         self.assertTrue(reconcile_database(target).is_clean)
         self.assertEqual(export_backup_data(target),expected)
+
+    def test_failure_after_restore_copy_recovers_original_business_data(self):
+        self.shipment()
+        snapshot = export_backup_data(self.db)
+        sources = {"sqlite": create_backup(self.db).path,
+                   "json": export_all_to_json(self.root / "shipment.json", self.db)}
+        self.batch(10000)
+        before = export_backup_data(self.db)
+        self.assertNotEqual(snapshot, before)
+        check = database_service._require_clean_database
+
+        def fail_on_target(path):
+            if path == self.db:
+                self.assertEqual(export_backup_data(path), snapshot)
+                raise ValueError("simulated post-copy failure")
+            return check(path)
+
+        for fmt, source in sources.items():
+            with self.subTest(fmt=fmt), patch.object(database_service, "_require_clean_database", fail_on_target):
+                with self.assertRaisesRegex(DatabaseRestoreError, "simulated post-copy failure") as error:
+                    restore_database(source, self.db, backup_format=fmt)
+                self.assertNotIsInstance(error.exception, database_service.RestoreRollbackError)
+                safety = error.exception.safety_backup
+                self.assertEqual(file_sha256(safety.path), safety.sha256)
+                self.assertEqual(export_backup_data(safety.path), before)
+                self.assertEqual(export_backup_data(self.db), before)
+                self.assertTrue(reconcile_database(self.db).is_clean)
 
     def test_default_json_names_do_not_replace_prior_or_concurrent_snapshots(self):
         desktop = self.root / "Desktop"
