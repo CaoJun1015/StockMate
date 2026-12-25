@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>StockMate — Inventory, quotations &amp; bookkeeping for IT hardware dealers</title>
+<meta name="description" content="StockMate is a Windows desktop operations tool for small IT hardware dealers: batch inventory with serial-number tracking, quotations, outbound orders, receivables/payables and daily reconciliation on a local database.">
+<style>
+  :root{
+    --bg:#f1f1ed; --card:#ffffff; --ink:#1c2420; --muted:#5b6a62;
+    --green:#2f5d4a; --green-dark:#234737; --gold:#b9975b; --line:#e2e2da;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--ink);line-height:1.65}
+  .wrap{max-width:960px;margin:0 auto;padding:0 24px}
+  header{padding:28px 0 8px;display:flex;justify-content:space-between;align-items:center}
+  .logo{font-weight:700;font-size:20px;color:var(--green-dark)}
+  .logo span{color:var(--gold)}
+  nav a{color:var(--muted);text-decoration:none;margin-left:20px;font-size:15px}
+  nav a:hover{color:var(--green)}
+  .hero{padding:64px 0 48px}
+  .hero h1{font-size:42px;line-height:1.2;margin:0 0 18px;color:var(--green-dark)}
+  .hero p.lead{font-size:19px;color:var(--muted);max-width:720px;margin:0 0 28px}
+  .btn{display:inline-block;background:var(--green);color:#fff;text-decoration:none;padding:12px 26px;border-radius:8px;font-weight:600;margin-right:12px}
+  .btn:hover{background:var(--green-dark)}
+  .btn.ghost{background:transparent;color:var(--green);border:1.5px solid var(--green)}
+  .facts{display:flex;flex-wrap:wrap;gap:12px;margin:36px 0 8px}
+  .fact{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 20px}
+  .fact b{display:block;font-size:20px;color:var(--green-dark)}
+  .fact small{color:var(--muted)}
+  section{padding:40px 0 8px}
+  h2{font-size:27px;color:var(--green-dark);margin:0 0 8px}
+  .sub{color:var(--muted);margin:0 0 24px;max-width:720px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:22px}
+  .card h3{margin:0 0 8px;font-size:17px;color:var(--green-dark)}
+  .card p{margin:0;color:var(--muted);font-size:15px}
+  .steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;counter-reset:step}
+  .step{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px;font-size:15px}
+  .step::before{counter-increment:step;content:counter(step);display:block;width:28px;height:28px;line-height:28px;text-align:center;border-radius:50%;background:var(--green);color:#fff;font-weight:700;margin-bottom:10px}
+  .note{background:var(--card);border-left:4px solid var(--gold);border-radius:8px;padding:20px 24px;color:var(--muted)}
+  .note b{color:var(--ink)}
+  footer{padding:56px 0 40px;color:var(--muted);font-size:14px;border-top:1px solid var(--line);margin-top:48px}
+  footer a{color:var(--green)}
+  @media (max-width:640px){.hero h1{font-size:31px}.hero{padding:40px 0 32px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="logo">Stock<span>Mate</span> · 货管家</div>
+    <nav>
+      <a href="#features">Features</a>
+      <a href="#workflow">Workflow</a>
+      <a href="https://github.com/CaoJun1015/StockMate">GitHub</a>
+    </nav>
+  </header>
+
+  <div class="hero">
+    <h1>Inventory, quotations &amp; bookkeeping for small IT hardware dealers.</h1>
+    <p class="lead">Small computer dealers still run stock and quotes on spreadsheets and chat threads. StockMate replaces that with one Windows desktop app — batch inventory with serial-number tracking, quotations with margin preview, outbound orders, receivables and payables, returns, and daily reconciliation, all on a local database you own.</p>
+    <a class="btn" href="https://github.com/CaoJun1015/StockMate">View on GitHub</a>
+    <a class="btn ghost" href="#features">See features</a>
+    <div class="facts">
+      <div class="fact"><b>Since Jun 2026</b><small>developed in the open</small></div>
+      <div class="fact"><b>Daily production use</b><small>inside a real distribution business</small></div>
+      <div class="fact"><b>Windows desktop</b><small>Python · PyQt6 · SQLite</small></div>
+      <div class="fact"><b>Local-first</b><small>your data stays on your machine</small></div>
+    </div>
+  </div>
+
+  <section id="features">
+    <h2>Built for how dealers actually work</h2>
+    <p class="sub">Not a generic ERP shrunk down. Every screen follows one real business flow: buy in batches, quote from stock, ship by serial number, collect the money, reconcile the day.</p>
+    <div class="grid">
+      <div class="card"><h3>Batch inventory &amp; SN tracking</h3><p>Models, purchase batches, cost price, supplier and serial numbers in one place. Outbound orders allocate across batches and trace every unit.</p></div>
+      <div class="card"><h3>Quotations with margin preview</h3><p>Quote from live stock, preview expected margin, copy as text or image for customers — then convert to an outbound order without re-typing.</p></div>
+      <div class="card"><h3>Receivables &amp; payables</h3><p>Customer and supplier balances, advance payments, payment allocation in order, and aging views so nothing quietly goes stale.</p></div>
+      <div class="card"><h3>Returns that respect reality</h3><p>Sales returns from the original outbound allocation, purchase returns by batch, restock or refund handled as separate, auditable steps.</p></div>
+      <div class="card"><h3>Ledger-grade bookkeeping</h3><p>Immutable ledger entries, integer-cent amounts, state-machine guards and transaction protection. Daily reconciliation before you close the day.</p></div>
+      <div class="card"><h3>Reports dealers ask for</h3><p>Monthly net sales, gross margin by model and customer, inventory warnings, statements of account and Excel exports.</p></div>
+    </div>
+  </section>
+
+  <section id="workflow">
+    <h2>One business, one flow</h2>
+    <p class="sub">A single order travels through StockMate without ever being copied into a second spreadsheet.</p>
+    <div class="steps">
+      <div class="step"><b>Purchase</b><br>Stock in by batch, with SNs and supplier.</div>
+      <div class="step"><b>Quote</b><br>Price from live batches, margin previewed.</div>
+      <div class="step"><b>Ship</b><br>Outbound allocation deducts exact batches.</div>
+      <div class="step"><b>Collect</b><br>Payments allocated to open orders in order.</div>
+      <div class="step"><b>Reconcile</b><br>Daily ledger check, returns and audit trail.</div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Where it stands</h2>
+    <div class="note">
+      <b>Live and battle-tested, now productizing.</b> StockMate has run a real computer distribution business day to day since 2026 — inventory, quotations, outbound orders and the books. The codebase is public on GitHub with regular releases and regression tests. Next milestone: a productized version for other small dealers, with AI-assisted price-list parsing, quotation drafting and natural-language inventory queries.
+    </div>
+  </section>
+
+  <section>
+    <h2>中文简介</h2>
+    <p class="sub">货管家 StockMate 是给小型电脑经销商的 Windows 桌面业务管理工具：机型与库存批次（带 SN 追踪）、报价与毛利预览、出库、客户/供应商往来、应收应付、退货、每日对账，一个应用全包，数据保存在本地 SQLite，自己做主。2026 年起在真实分销业务中每天使用、持续迭代，源码公开。</p>
+  </section>
+
+  <footer>
+    StockMate · Built by Jun Cao · Source &amp; releases on <a href="https://github.com/CaoJun1015/StockMate">GitHub</a> · Contact via GitHub
+  </footer>
+</div>
+</body>
+</html>
