@@ -708,7 +708,40 @@ def _migrate_legacy_to_v2(conn: sqlite3.Connection) -> None:
         )
     """)
 
-    conn.execute("DELETE FROM payment_allocations")
+    if conn.execute("SELECT 1 FROM payment_allocations LIMIT 1").fetchone():
+        # An unrelated missing column must never cause a second FIFO allocation.
+        invalid = conn.execute("""
+            SELECT a.id FROM payment_allocations a
+            LEFT JOIN quotes q ON q.id=a.quote_id
+            LEFT JOIN payments p ON p.id=a.payment_id
+            WHERE q.id IS NULL OR p.id IS NULL OR p.type!='receivable'
+               OR typeof(a.amount_cents)!='integer'
+               OR p.customer_id IS NOT q.customer_id
+               OR (p.quote_id IS NOT NULL AND p.quote_id!=q.id)
+            LIMIT 1
+        """).fetchone()
+        difference = conn.execute("""
+            SELECT q.id FROM quotes q LEFT JOIN payment_allocations a ON a.quote_id=q.id
+            GROUP BY q.id HAVING q.received_amount_cents!=COALESCE(SUM(a.amount_cents),0)
+            LIMIT 1
+        """).fetchone()
+        if invalid or difference:
+            raise DatabaseMigrationError("已有收款分配与原报价不一致，已停止升级，未重排记录")
+    else:
+        _rebuild_missing_allocations(conn)
+    for statement in (
+        "CREATE INDEX IF NOT EXISTS idx_payments_customer ON payments(customer_id)",
+        "CREATE INDEX IF NOT EXISTS idx_payments_supplier ON payments(supplier_id)",
+        "CREATE INDEX IF NOT EXISTS idx_allocations_payment ON payment_allocations(payment_id)",
+        "CREATE INDEX IF NOT EXISTS idx_allocations_quote ON payment_allocations(quote_id)",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_one_reversal_per_payment "
+        "ON payments(reversal_of_id) WHERE reversal_of_id IS NOT NULL",
+        "CREATE INDEX IF NOT EXISTS idx_audit_entity ON audit_events(entity_type, entity_id)",
+    ):
+        conn.execute(statement)
+
+
+def _rebuild_missing_allocations(conn: sqlite3.Connection) -> None:
     quote_remaining: dict[int, int] = {
         row["id"]: row["received_amount_cents"]
         for row in conn.execute(
@@ -755,17 +788,6 @@ def _migrate_legacy_to_v2(conn: sqlite3.Connection) -> None:
     if unresolved:
         sample = ", ".join(f"quote#{qid}={amount}" for qid, amount in list(unresolved.items())[:5])
         raise DatabaseMigrationError(f"历史已收金额无法由流水完整解释: {sample}")
-
-    for statement in (
-        "CREATE INDEX IF NOT EXISTS idx_payments_customer ON payments(customer_id)",
-        "CREATE INDEX IF NOT EXISTS idx_payments_supplier ON payments(supplier_id)",
-        "CREATE INDEX IF NOT EXISTS idx_allocations_payment ON payment_allocations(payment_id)",
-        "CREATE INDEX IF NOT EXISTS idx_allocations_quote ON payment_allocations(quote_id)",
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_one_reversal_per_payment "
-        "ON payments(reversal_of_id) WHERE reversal_of_id IS NOT NULL",
-        "CREATE INDEX IF NOT EXISTS idx_audit_entity ON audit_events(entity_type, entity_id)",
-    ):
-        conn.execute(statement)
 
 
 @phase("migration")

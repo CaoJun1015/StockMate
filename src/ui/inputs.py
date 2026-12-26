@@ -67,7 +67,20 @@ class TaxRateCombo(QComboBox):
         self.addItem("8%", 0.08)
         self.addItem("13%", 0.13)
         self.setMinimumContentsLength(7)
+        self._automatic = False
+        self.currentTextChanged.connect(self._mark_manual)
         self.setToolTip("建议带 % 输入，如 1%、6.5%。不带 % 时，0 到 1 按比例解析，大于 1 按百分数解析。")
+
+    def _mark_manual(self):
+        self._automatic = False
+
+    def set_customer_default(self, rate):
+        self.set_rate(rate)
+        self._automatic = rate is not None
+
+    def clear_customer_default(self):
+        if self._automatic:
+            self.set_customer_default(None)
 
     def set_rate(self, rate):
         if rate is None:

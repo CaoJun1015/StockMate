@@ -174,7 +174,7 @@ class InventoryService:
             or purchase_price_cents < 0
             or isinstance(quantity, bool)
             or not isinstance(quantity, int)
-            or quantity <= 0
+            or not 0 < quantity <= SQLITE_MAX_INTEGER
             or purchase_price_cents * quantity > SQLITE_MAX_INTEGER
         ):
             raise ValidationError("进价必须为非负整数分且数量必须大于 0")

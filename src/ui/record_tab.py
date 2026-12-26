@@ -257,9 +257,9 @@ class RecordTab(QWidget):
                 status = q.get("status", "待确认")
                 received = q.get("received_amount_cents", 0) or 0
                 sn_list = q.get("sn_list", "") or q.get("batch_sn_list", "") or ""
-                quote_price = q.get("quote_price_cents", 0) or 0
-                quote_quantity = q.get("quote_quantity", 1) or 1
-                total_amount = q.get("net_total_cents", quote_price * quote_quantity) or 0
+                quote_price = q.get("quote_price_cents")
+                quote_quantity = q.get("quote_quantity")
+                total_amount = q.get("net_total_cents") or 0
 
                 self.record_table.setItem(i, 0, QTableWidgetItem(str(q.get("id", ""))))
                 self.record_table.setItem(i, 1, QTableWidgetItem(q.get("quote_date", "")))
@@ -274,14 +274,14 @@ class RecordTab(QWidget):
                     i,
                     9,
                     QTableWidgetItem(
-                        format_yuan(q.get("purchase_price_cents", 0))
-                        if q.get("purchase_price_cents")
-                        else ""
+                        format_yuan(q["purchase_price_cents"])
+                        if type(q.get("purchase_price_cents")) is int
+                        else "待核对"
                     ),
                 )
                 self.record_table.setItem(i, 10, QTableWidgetItem(str(quote_quantity)))
                 self.record_table.setItem(
-                    i, 11, QTableWidgetItem(format_yuan(quote_price) if quote_price else "")
+                    i, 11, QTableWidgetItem(format_yuan(quote_price) if type(quote_price) is int else "待核对")
                 )
 
                 status_item = QTableWidgetItem(status)
@@ -362,16 +362,16 @@ class RecordTab(QWidget):
                 None,
             )
             if selected_quote:
-                original_total = (
-                    selected_quote.get("quote_price_cents", 0) or 0
-                ) * (selected_quote.get("quote_quantity", 1) or 1)
+                price = selected_quote.get("quote_price_cents")
+                count = selected_quote.get("quote_quantity")
+                original_total = price * count if type(price) is int and type(count) is int and count > 0 else None
                 returned_total = selected_quote.get("returned_revenue_cents", 0) or 0
                 net_total = selected_quote.get("net_total_cents", original_total) or 0
                 received = selected_quote.get("received_amount_cents", 0) or 0
                 self.selection_label.setText(
                     f"当前订单：#{quote_id} | {customer or '未关联客户'} | "
                     f"{series or '未选择'} | {status or '未选择'} | "
-                    f"原销售额 {format_yuan(original_total)} | "
+                    f"原销售额 {format_yuan(original_total) if original_total is not None else '待核对'} | "
                     f"退货金额 {format_yuan(returned_total)} | "
                     f"退货后净应收 {format_yuan(net_total)} | "
                     f"已收金额 {format_yuan(received)}"

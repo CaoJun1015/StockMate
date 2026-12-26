@@ -1,5 +1,5 @@
 """Application version shared by the UI, exports, and packaging."""
 
-APP_VERSION = "1.19.1"
+APP_VERSION = "1.19.2"
 APP_DISPLAY_NAME = f"货管家 · StockMate v{APP_VERSION}"
 

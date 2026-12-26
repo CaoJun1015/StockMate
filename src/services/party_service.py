@@ -16,6 +16,7 @@ from src.models.repositories import (
     update_supplier,
 )
 from src.services.exceptions import NotFoundError, ValidationError
+from src.utils.tax import valid_tax_rate
 
 
 def _clean_name(name: str, label: str) -> str:
@@ -40,6 +41,8 @@ class CustomerService:
         default_tax_rate: float | None = None,
     ) -> int:
         name = _clean_name(name, "客户")
+        if not valid_tax_rate(default_tax_rate):
+            raise ValidationError("客户默认税率须在 0% 到 100% 之间")
         with transaction(self.db_path) as conn:
             customer_id = insert_customer(
                 conn,
@@ -93,6 +96,8 @@ class CustomerService:
         default_tax_rate: float | None = None,
     ) -> None:
         name = _clean_name(name, "客户")
+        if not valid_tax_rate(default_tax_rate):
+            raise ValidationError("客户默认税率须在 0% 到 100% 之间")
         with transaction(self.db_path) as conn:
             before = get_active_entity(conn, "customers", customer_id)
             if not before:

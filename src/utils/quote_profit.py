@@ -1,5 +1,5 @@
 """Profit presentation for quote records and their workbook export."""
-from src.utils.tax import calc_tax_adjusted_profit_cents
+from src.utils.tax import calc_tax_adjusted_profit_cents, valid_tax_rate
 
 
 def quote_profit(quote):
@@ -7,9 +7,14 @@ def quote_profit(quote):
     if status == "已取消":
         return "不适用", None
     if status in ("待确认", "已报价"):
+        if (not valid_tax_rate(quote.get("tax_rate"))
+                or type(quote.get("quote_quantity")) is not int or quote["quote_quantity"] <= 0
+                or type(quote.get("quote_price_cents")) is not int
+                or type(quote.get("purchase_price_cents")) is not int):
+            return "待核对", None
         return "预计", calc_tax_adjusted_profit_cents(
-            quote.get("purchase_price_cents", 0), quote.get("quote_price_cents", 0),
-            quote.get("quote_quantity", 1), quote.get("tax_rate"),
+            quote["purchase_price_cents"], quote["quote_price_cents"],
+            quote["quote_quantity"], quote.get("tax_rate"),
             quote.get("purchase_tax_inclusive"), quote.get("quote_tax_inclusive"),
         )
     sales = quote.get("actual_sales_cents")

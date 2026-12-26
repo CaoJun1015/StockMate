@@ -140,6 +140,12 @@ class RestoreComparison(QDialog):
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         rows = []
         risks = []
+        if prepared.report.zero_prices:
+            risks.append(f"含 {len(prepared.report.zero_prices)} 条零报价或零成本，请核对原单")
+            details = QPushButton("查看零报价和零成本")
+            details.clicked.connect(lambda: QMessageBox.information(
+                self, "恢复前核对", "\n".join(prepared.report.zero_prices)))
+            layout.addWidget(details)
         for key, title in (("latest", "最新凭证业务日期"), ("quotes", "报价记录"), ("payments", "收付款记录"),
                            ("customers", "客户记录"), ("suppliers", "供应商记录")):
             old = getattr(before, key) if before else None

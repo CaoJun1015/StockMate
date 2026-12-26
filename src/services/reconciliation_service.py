@@ -24,6 +24,7 @@ class ReconciliationReport:
     checked_at: str
     issues: tuple[ReconciliationIssue, ...] = ()
     metrics: dict[str, object] = field(default_factory=dict)
+    zero_prices: tuple[str, ...] = ()
 
     @property
     def is_clean(self) -> bool:
@@ -55,6 +56,9 @@ class ReconciliationReport:
                 if issue.recommendation:
                     detail += f"；建议：{issue.recommendation}"
                 lines.append(detail)
+        if self.zero_prices:
+            lines.append(f"零报价或零成本共 {len(self.zero_prices)} 条，请核对是否符合原单。未自动改价。")
+            lines.extend(self.zero_prices)
         return "\n".join(lines)
 
 
@@ -65,6 +69,10 @@ class ReconciliationService:
     def run(self, *, conn=None) -> ReconciliationReport:
         snapshot, finance = collect_reconciliation_snapshots(self.db_path, conn=conn)
         issues: list[ReconciliationIssue] = []
+        price_issues, zero_prices = snapshot["prices"]
+        for code, table, number, message in price_issues:
+            issues.append(ReconciliationIssue(code, message, table, number,
+                recommendation="核对历史备份、原单和最近一次价格变更记录，不要直接改价"))
 
         for result in snapshot["integrity"]:
             if result != "ok":
@@ -356,6 +364,7 @@ class ReconciliationService:
         return ReconciliationReport(
             checked_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             issues=tuple(issues),
+            zero_prices=zero_prices,
             metrics={
                 "table_counts": snapshot["table_counts"],
                 "historical_stock_batches": snapshot["historical_stock_batches"],

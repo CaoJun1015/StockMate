@@ -172,6 +172,7 @@ class QuotePanel(QWidget):
         tax_row = QHBoxLayout()
         tax_row.addWidget(QLabel("税率:"))
         self.tax_combo = TaxRateCombo()
+        self.customer_combo.lineEdit().textEdited.connect(self.tax_combo.clear_customer_default)
         tax_row.addWidget(self.tax_combo)
         self.purchase_tax_check = QCheckBox("进价含税")
         tax_row.addWidget(self.purchase_tax_check)
@@ -338,7 +339,7 @@ class QuotePanel(QWidget):
     def _on_customer_changed(self):
         """客户切换时自动填充默认税率"""
         customer_id, _ = selected_customer(self.customer_combo)
-        self.tax_combo.set_rate(get_customer_default_tax_rate(customer_id) if customer_id else None)
+        self.tax_combo.set_customer_default(get_customer_default_tax_rate(customer_id) if customer_id else None)
 
     @tracked("receipt", query=False)
     @guarded_action

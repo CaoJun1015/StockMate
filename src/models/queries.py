@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 from src.models.connection import connect
+from src.models.amount_checks import inspect_prices
 from src.utils.quote_profit import summarize_quotes, quote_profit
 from src.utils.matching import register_match
 from src.models.finance_queries import (
@@ -1374,6 +1375,7 @@ def collect_reconciliation_snapshot(db_path=None, *, conn=None) -> dict:
             "payment_allocations": payment_allocation_issues,
             "supplier_balances": supplier_balance_issues,
             "amounts": amount_issues,
+            "prices": inspect_prices(conn),
             "receivables": receivable_issues,
             "net_allocations": net_allocation_issues,
             "payment_owners": owner_issues,

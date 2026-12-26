@@ -926,6 +926,7 @@ class QuoteEditDialog(DraftDialog):
             self.quote_tax_check.setChecked(quote.get("quote_tax_inclusive", 0) == 1)
         else:
             self.customer_combo.currentIndexChanged.connect(self._load_customer_tax)
+            self.customer_combo.lineEdit().textEdited.connect(self.tax_combo.clear_customer_default)
             self._load_customer_tax()
 
         layout.addRow("对外报价:", self.price_spin)
@@ -957,7 +958,7 @@ class QuoteEditDialog(DraftDialog):
 
     def _load_customer_tax(self):
         customer_id, _ = selected_customer(self.customer_combo)
-        self.tax_combo.set_rate(get_customer_default_tax_rate(customer_id) if customer_id else None)
+        self.tax_combo.set_customer_default(get_customer_default_tax_rate(customer_id) if customer_id else None)
 
     def _validate_and_accept(self):
         if not self.price_spin.check() or not self.tax_combo.check():

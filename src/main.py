@@ -683,7 +683,8 @@ class MainWindow(QMainWindow):
         from src.utils.json_export import export_all_to_json
         try:
             output_path = export_all_to_json()
-            QMessageBox.information(self, "导出成功", f"数据已成功导出为 JSON 格式！\n\n文件位置: {output_path}")
+            QMessageBox.information(self, "导出成功",
+                f"JSON 备份已保存，请使用 1.19.2 或更新版本恢复。\n\n文件位置：{output_path}")
         except Exception as exc:
             QMessageBox.critical(self, "导出失败", f"导出时发生错误:\n{exc}")
 

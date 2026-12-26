@@ -11,6 +11,7 @@ from typing import Callable
 import os
 
 from src.diagnostics import phase
+from src.models.amount_checks import verify_copied_facts, verify_restore_types
 from src.models.connection import (
     create_backup, get_database_path, transaction, copy_database, connect,
     database_version_and_integrity, BackupInfo, DatabaseRestoreError, RestoreInfo,
@@ -200,6 +201,7 @@ def _require_clean_database(path):
     with closing(connect(path, read_only=True)) as conn:
         conn.execute("BEGIN")
         verify_current_database(conn)
+        verify_restore_types(conn)
         report = ReconciliationService(path).run(conn=conn)
     if not report.is_clean:
         raise DatabaseRestoreError("恢复被阻止，当前库未替换。请先核对备份异常：\n" + report.format_text())
@@ -313,6 +315,11 @@ def _apply_checked_restore(prepared: PreparedRestore, target: Path) -> RestoreIn
         with _allow_database_maintenance(target):
             copy_database(prepared.staged, target)
         _require_clean_database(target)
+        with closing(connect(prepared.staged, read_only=True)) as source, \
+                closing(connect(target, read_only=True)) as restored:
+            source.execute("BEGIN")
+            restored.execute("BEGIN")
+            verify_copied_facts(source, restored)
     except Exception as exc:
         if safety:
             try:

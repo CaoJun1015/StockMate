@@ -5,6 +5,10 @@ from __future__ import annotations
 from decimal import Decimal, ROUND_HALF_UP
 
 
+def valid_tax_rate(value):
+    return value is None or (type(value) in (int, float) and 0 <= value <= 1)
+
+
 def calc_tax_adjusted_profit_cents(
     purchase_price_cents: int,
     quote_price_cents: int,

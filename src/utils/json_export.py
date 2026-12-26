@@ -5,21 +5,25 @@ from __future__ import annotations
 import json
 import os
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from itertools import count
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Any
 
 from src.models.finance_repository import (
     clear_import_defaults,
     update_import_finance_settings,
     update_import_ledger_links,
 )
+from src.models.amount_checks import FACT_COLUMNS, validate_facts, verify_imported_facts
 from src.models.queries import export_backup_data, BACKUP_TABLES
 from src.models.schema import SCHEMA_VERSION
 from src.models.repositories import import_record, update_import_payment_links
-from src.utils.money import yuan_to_cents
+from src.utils.tax import valid_tax_rate
 from src.version import APP_VERSION
+
+
+BACKUP_FORMAT = "stockmate-json-2"
 
 
 def _publish_new_json(temporary: Path, preferred: Path) -> Path:
@@ -46,7 +50,10 @@ def export_all_to_json(output_path=None, db_path=None):
         output_path = desktop / f"调货助手备份_{timestamp}.json"
     output_path = Path(output_path)
     document = {
-        "version": f"v{APP_VERSION}",
+        # Readers that only know yuan accept any file containing "version" and "data".
+        # A distinct envelope makes those readers reject cent-only files before writing.
+        "backup_format": BACKUP_FORMAT,
+        "app_version": f"v{APP_VERSION}",
         "schema_version": SCHEMA_VERSION,
         "export_time": now.strftime("%Y-%m-%d %H:%M:%S"),
         "money_unit": "cents",
@@ -67,13 +74,54 @@ def export_all_to_json(output_path=None, db_path=None):
     return str(output_path)
 
 
-def _money_cents(record: dict[str, Any], cents_key: str, yuan_key: str) -> int:
-    value = record.get(cents_key)
-    if value is not None:
-        if isinstance(value, bool) or not isinstance(value, int):
-            raise ValueError(f"{cents_key} 必须是整数分")
-        return value
-    return yuan_to_cents(record.get(yuan_key, 0), strict=True)
+_LEGACY_YUAN = {
+    "quotes": ("quote_price", "received_amount"),
+    "batches": ("purchase_price",),
+    "customers": ("balance",),
+    "suppliers": ("balance",),
+    "payments": ("amount",),
+}
+
+
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"JSON 字段重复：{key}")
+        result[key] = value
+    return result
+
+
+def _normalize_values(table, row, version):
+    for key in _LEGACY_YUAN.get(table, ()):
+        field = key + "_cents"
+        value = row.get(field)
+        # Only schema 0–2 stored yuan. Never let a missing value become an explicit zero.
+        if key in row and row[key] is not None:
+            raw = row[key]
+            try:
+                if type(raw) not in (int, Decimal, str):
+                    raise ValueError
+                amount = Decimal(raw)
+                if not amount.is_finite() or amount.copy_abs() > 10**17:
+                    raise ValueError
+                cents = int(amount * 100)
+                if Decimal(cents).scaleb(-2) != amount:
+                    raise ValueError
+            except (InvalidOperation, ValueError, TypeError, OverflowError):
+                raise ValueError(f"{table}#{row['id']} 的 {key} 无法精确换算为整数分") from None
+            if value is None and version < 3:
+                row[field] = cents
+            elif value != cents:
+                raise ValueError(f"{table}#{row['id']} 的 {field} 与 {key} 冲突")
+    if table in FACT_COLUMNS:
+        validate_facts(table, row)
+    for key in ("tax_rate", "default_tax_rate"):
+        rate = row.get(key)
+        if isinstance(rate, Decimal) and 0 <= rate <= 1 and (not rate or float(rate)):
+            row[key] = float(rate)
+        if not valid_tax_rate(row.get(key)):
+            raise ValueError(f"{table}#{row['id']} 的 {key} 须为 0 到 1 之间的税率")
 
 
 def _remap(value, mapping):
@@ -86,15 +134,28 @@ def _remap(value, mapping):
 
 def read_json_backup(json_path):
     with Path(json_path).open("r", encoding="utf-8") as stream:
-        document = json.load(stream)
-    if not isinstance(document, dict) or "version" not in document or not isinstance(document.get("data"), dict):
+        document = json.load(stream, parse_float=Decimal, object_pairs_hook=_unique_object)
+    if not isinstance(document, dict) or not isinstance(document.get("data"), dict):
         raise ValueError("无效的备份文件格式")
+    modern = "backup_format" in document
+    if modern:
+        if (document["backup_format"] != BACKUP_FORMAT or "version" in document
+                or not document.get("app_version") or "schema_version" not in document):
+            raise ValueError("备份格式标识无效或版本不支持")
+    elif not document.get("version"):
+        raise ValueError("备份缺少版本标识")
     version = document.get("schema_version", 0)
     if type(version) is not int or version < 0 or version > SCHEMA_VERSION:
         raise ValueError("备份版本高于程序支持的版本或版本格式无效")
+    if modern and version < 3:
+        raise ValueError("新版备份不支持旧版元字段格式")
+    if version >= 3 and document.get("money_unit") != "cents":
+        raise ValueError("此版本备份必须明确使用整数分（money_unit=cents）")
     required = {"products", "suppliers", "customers", "batches", "quotes", "payments"}
     if version >= 4:
-        required = set(BACKUP_TABLES) - {"operation_logs", "price_snapshots", "price_snapshot_items"}
+        required = set(BACKUP_TABLES)
+        if version < 9:
+            required -= {"operation_logs", "price_snapshots", "price_snapshot_items"}
         if version < 5:
             required -= {"shipment_allocations", "inventory_movements"}
         if version < 6:
@@ -108,15 +169,17 @@ def read_json_backup(json_path):
     missing = required - document["data"].keys()
     if missing:
         raise ValueError("备份缺少必要数据表：" + "、".join(sorted(missing)))
-    if version >= 4 and (len(document["data"]["finance_settings"]) != 1
-                         or document["data"]["finance_settings"][0].get("id") != 1):
-        raise ValueError("备份缺少有效财务设置")
     for table, rows in document["data"].items():
         if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
             raise ValueError(f"{table} 必须是记录列表")
         ids = [row.get("id") for row in rows]
         if any(type(value) is not int or value <= 0 for value in ids) or len(set(ids)) != len(ids):
             raise ValueError(f"{table} 包含无效或重复记录 ID")
+        for row in rows:
+            _normalize_values(table, row, version)
+    if version >= 4 and (len(document["data"]["finance_settings"]) != 1
+                         or document["data"]["finance_settings"][0].get("id") != 1):
+        raise ValueError("备份缺少有效财务设置")
     return document
 
 
@@ -148,14 +211,12 @@ def populate_json_database(conn, document):
 
     for supplier in payload.get("suppliers", []):
         row = dict(supplier)
-        row["balance_cents"] = _money_cents(row, "balance_cents", "balance")
         new_id = import_record(conn, "suppliers", row)
         maps["suppliers"][supplier["id"]] = new_id
         stats["suppliers"] += 1
 
     for customer in payload.get("customers", []):
         row = dict(customer)
-        row["balance_cents"] = _money_cents(row, "balance_cents", "balance")
         new_id = import_record(conn, "customers", row)
         maps["customers"][customer["id"]] = new_id
         stats["customers"] += 1
@@ -164,9 +225,6 @@ def populate_json_database(conn, document):
         row = dict(batch)
         row["product_id"] = _remap(row.get("product_id"), maps["products"])
         row["supplier_id"] = _remap(row.get("supplier_id"), maps["suppliers"])
-        row["purchase_price_cents"] = _money_cents(
-            row, "purchase_price_cents", "purchase_price"
-        )
         if row["product_id"] is None:
             raise ValueError(f"批次#{batch.get('id')} 缺少对应机型")
         new_id = import_record(conn, "batches", row)
@@ -177,12 +235,6 @@ def populate_json_database(conn, document):
         row = dict(quote)
         row["batch_id"] = _remap(row.get("batch_id"), maps["batches"])
         row["customer_id"] = _remap(row.get("customer_id"), maps["customers"])
-        row["quote_price_cents"] = _money_cents(
-            row, "quote_price_cents", "quote_price"
-        )
-        row["received_amount_cents"] = _money_cents(
-            row, "received_amount_cents", "received_amount"
-        )
         if row["batch_id"] is None:
             raise ValueError(f"报价#{quote.get('id')} 缺少对应批次")
         new_id = import_record(conn, "quotes", row)
@@ -200,7 +252,6 @@ def populate_json_database(conn, document):
         row["account_id"] = _remap(
             row.get("account_id"), maps["ledger_accounts"]
         )
-        row["amount_cents"] = _money_cents(row, "amount_cents", "amount")
         new_id = import_record(conn, "payments", row)
         maps["payments"][payment["id"]] = new_id
         pending_links.append((new_id, old_reversal, old_supersedes))
@@ -407,6 +458,7 @@ def populate_json_database(conn, document):
     for table in ("operation_logs", "price_snapshots", "price_snapshot_items"):
         for record in payload.get(table, []):
             import_record(conn, table, dict(record))
+    verify_imported_facts(conn, payload)
     return stats
 
 

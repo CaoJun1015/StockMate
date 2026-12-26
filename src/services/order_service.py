@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from src.models.connection import transaction
+from src.utils.tax import valid_tax_rate
 from src.services.party_service import CustomerService
 from src.models.repositories import (
     audit,
@@ -47,8 +48,10 @@ class OrderService:
         quote_tax_inclusive: bool = False,
         customer_name: str | None = None,
     ) -> int:
+        if not valid_tax_rate(tax_rate):
+            raise ValidationError("报价税率须在 0% 到 100% 之间")
         if (type(quote_price_cents) is not int or type(quote_quantity) is not int
-                or quote_price_cents < 0 or quote_quantity <= 0
+                or quote_price_cents < 0 or not 0 < quote_quantity < 2**63
                 or quote_price_cents * quote_quantity > 2**63 - 1):
             raise ValidationError("报价不能为负且数量必须大于 0")
         with transaction(self.db_path) as conn:
@@ -101,8 +104,10 @@ class OrderService:
         quote_tax_inclusive: bool = False,
         customer_name: str | None = None,
     ) -> None:
+        if not valid_tax_rate(tax_rate):
+            raise ValidationError("报价税率须在 0% 到 100% 之间")
         if (type(quote_price_cents) is not int or type(quote_quantity) is not int
-                or quote_price_cents < 0 or quote_quantity <= 0
+                or quote_price_cents < 0 or not 0 < quote_quantity < 2**63
                 or quote_price_cents * quote_quantity > 2**63 - 1):
             raise ValidationError("报价不能为负且数量必须大于 0")
         with transaction(self.db_path) as conn:
