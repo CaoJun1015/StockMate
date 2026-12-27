@@ -6,6 +6,7 @@ import json
 
 from src.models.connection import connect
 from src.models.amount_checks import inspect_prices
+from src.models.posting_checks import PostingChecks
 from src.utils.quote_profit import summarize_quotes, quote_profit
 from src.utils.matching import register_match
 from src.models.finance_queries import (
@@ -53,15 +54,13 @@ def export_backup_data(db_path=None) -> dict[str, list[dict]]:
     conn = connect(db_path, read_only=True)
     try:
         conn.execute("BEGIN")
-        return {
-            table: [
-                dict(row)
-                for row in conn.execute(
-                    f'SELECT * FROM "{table}" ORDER BY id'
-                ).fetchall()
-            ]
-            for table in BACKUP_TABLES
-        }
+        conn.row_factory = None
+        data = {}
+        for table in BACKUP_TABLES:
+            rows = conn.execute(f'SELECT * FROM "{table}" ORDER BY id')
+            keys = tuple(field[0] for field in rows.description)
+            data[table] = [dict(zip(keys, row, strict=True)) for row in rows]
+        return data
     finally:
         conn.close()
 
@@ -125,8 +124,8 @@ def list_batches(product_id: int, db_path=None) -> list[dict]:
                                  FROM inventory_movements im
                                  WHERE im.batch_id=b.id),0) AS remaining,
                        b.date,b.remark,
-                       CASE WHEN s.deleted_at IS NULL THEN b.supplier_id END AS supplier_id,
-                       CASE WHEN s.deleted_at IS NULL THEN s.name END AS supplier_name,
+                       b.supplier_id,
+                       CASE WHEN s.deleted_at IS NULL THEN s.name ELSE s.name||'（已归档）' END AS supplier_name,
                        b.sn_list
                 FROM batches b
                 LEFT JOIN suppliers s ON b.supplier_id=s.id
@@ -298,7 +297,7 @@ def get_payment_detail(payment_id: int, db_path=None) -> dict | None:
             SELECT p.id,p.quote_id,p.customer_id,p.supplier_id,p.type,
                    p.amount_cents,p.entry_kind,p.reversal_of_id,p.supersedes_id,
                    p.pay_date,p.method,p.account_id,p.remark,p.created_at,
-                   c.name AS customer_name,s.name AS supplier_name,
+                   CASE WHEN c.deleted_at IS NULL THEN c.name ELSE c.name||'（已归档）' END AS customer_name,CASE WHEN s.deleted_at IS NULL THEN s.name ELSE s.name||'（已归档）' END AS supplier_name,
                    q.quote_price_cents,q.quote_quantity,q.received_amount_cents
             FROM payments p
             LEFT JOIN customers c ON p.customer_id=c.id
@@ -338,14 +337,13 @@ def get_quote_detail(quote_id: int, db_path=None) -> dict | None:
                    q.tax_rate,q.purchase_tax_inclusive,q.quote_tax_inclusive,
                    p.series,p.cpu,p.ram,p.storage,p.gpu,
                    b.purchase_price_cents,b.sn_list AS batch_sn_list,
-                   c.name AS customer_name
+                   CASE WHEN c.deleted_at IS NULL THEN c.name ELSE c.name||'（已归档）' END AS customer_name,c.deleted_at AS customer_archived_at
             FROM quotes q
             JOIN batches b ON q.batch_id=b.id
             JOIN products p ON b.product_id=p.id
             LEFT JOIN customers c ON q.customer_id=c.id
             WHERE q.id=? AND q.deleted_at IS NULL
               AND b.deleted_at IS NULL AND p.deleted_at IS NULL
-              AND (c.id IS NULL OR c.deleted_at IS NULL)
             """,
             (quote_id,),
         ).fetchone()
@@ -359,7 +357,6 @@ def _quote_query(keyword, date_from, date_to, customer_id, status, limit=None, o
         "q.deleted_at IS NULL",
         "b.deleted_at IS NULL",
         "p.deleted_at IS NULL",
-        "(c.id IS NULL OR c.deleted_at IS NULL)",
     ]
     params: list[object] = []
     if keyword:
@@ -424,8 +421,8 @@ def _quote_query(keyword, date_from, date_to, customer_id, status, limit=None, o
            p.series,p.cpu,p.ram,p.storage,p.gpu,p.screen,p.note,
            b.purchase_price_cents,b.remark AS batch_remark,
            b.id AS batch_id,b.sn_list AS batch_sn_list,
-           c.name AS customer_name,c.id AS customer_id,
-           s.name AS supplier_name
+           CASE WHEN c.deleted_at IS NULL THEN c.name ELSE c.name||'（已归档）' END AS customer_name,c.id AS customer_id,
+           CASE WHEN s.deleted_at IS NULL THEN s.name ELSE s.name||'（已归档）' END AS supplier_name
     FROM quotes q
     LEFT JOIN posted ON posted.quote_id=q.id
     LEFT JOIN shipment_snapshots ss ON ss.quote_id=q.id
@@ -546,7 +543,7 @@ def get_customer_statement(
                            SELECT SUM(sr.revenue_cents) FROM sales_returns sr
                            WHERE sr.quote_id=q.id),0) AS net_total_cents,
                        b.purchase_price_cents,b.remark AS batch_remark,q.remark,
-                       s.name AS supplier_name
+                       CASE WHEN s.deleted_at IS NULL THEN s.name ELSE s.name||'（已归档）' END AS supplier_name
                 FROM quotes q
                 JOIN batches b ON q.batch_id=b.id
                 JOIN products p ON b.product_id=p.id
@@ -580,7 +577,7 @@ def get_receivables(db_path=None) -> list[dict]:
     conn = connect(db_path, read_only=True)
     try:
         rows = conn.execute("""
-            SELECT c.id, c.name, c.wechat, c.phone,
+            SELECT c.id, CASE WHEN c.deleted_at IS NULL THEN c.name ELSE c.name||'（已归档）' END AS name, c.wechat, c.phone,
                    COALESCE(SUM(
                        q.quote_price_cents * q.quote_quantity
                        - q.received_amount_cents
@@ -592,8 +589,7 @@ def get_receivables(db_path=None) -> list[dict]:
                    COUNT(*) AS order_count
             FROM customers c
             JOIN quotes q ON q.customer_id = c.id
-            WHERE c.deleted_at IS NULL
-              AND q.deleted_at IS NULL
+            WHERE q.deleted_at IS NULL
               AND q.status = '已出库'
             GROUP BY c.id, c.name, c.wechat, c.phone
             HAVING debt_cents > 0
@@ -608,14 +604,13 @@ def get_payables(db_path=None) -> list[dict]:
     conn = connect(db_path, read_only=True)
     try:
         rows = conn.execute("""
-            SELECT s.id, s.name, s.wechat, s.phone,
+            SELECT s.id, CASE WHEN s.deleted_at IS NULL THEN s.name ELSE s.name||'（已归档）' END AS name, s.wechat, s.phone,
                    s.balance_cents AS debt_cents,
                    (SELECT COUNT(*) FROM batches b
                       WHERE b.supplier_id=s.id
                         AND b.deleted_at IS NULL) AS batch_count
             FROM suppliers s
-            WHERE s.deleted_at IS NULL
-              AND s.balance_cents > 0
+            WHERE s.balance_cents > 0
             ORDER BY s.balance_cents DESC
         """).fetchall()
         return [dict(row) for row in rows]
@@ -648,7 +643,7 @@ def get_payment_flow(
     try:
         rows = conn.execute(
             f"""
-            SELECT p.*, c.name AS customer_name, s.name AS supplier_name,
+            SELECT p.*, CASE WHEN c.deleted_at IS NULL THEN c.name ELSE c.name||'（已归档）' END AS customer_name, CASE WHEN s.deleted_at IS NULL THEN s.name ELSE s.name||'（已归档）' END AS supplier_name,
                    CASE
                      WHEN p.entry_kind='reversal' THEN '冲销'
                      WHEN EXISTS(
@@ -868,7 +863,7 @@ def get_financial_audit_detail(event_id: int, db_path=None) -> dict | None:
                 dict(row)
                 for row in conn.execute(
                     f"""
-                    SELECT p.*,c.name AS customer_name,s.name AS supplier_name
+                    SELECT p.*,CASE WHEN c.deleted_at IS NULL THEN c.name ELSE c.name||'（已归档）' END AS customer_name,CASE WHEN s.deleted_at IS NULL THEN s.name ELSE s.name||'（已归档）' END AS supplier_name
                     FROM payments p
                     LEFT JOIN customers c ON p.customer_id=c.id
                     LEFT JOIN suppliers s ON p.supplier_id=s.id
@@ -881,7 +876,7 @@ def get_financial_audit_detail(event_id: int, db_path=None) -> dict | None:
                 dict(row)
                 for row in conn.execute(
                     f"""
-                    SELECT a.*,p.series,c.name AS customer_name
+                    SELECT a.*,p.series,CASE WHEN c.deleted_at IS NULL THEN c.name ELSE c.name||'（已归档）' END AS customer_name
                     FROM payment_allocations a
                     JOIN quotes q ON a.quote_id=q.id
                     JOIN batches b ON q.batch_id=b.id
@@ -949,7 +944,7 @@ def get_quote_assist_history(
         recent = conn.execute(
             f"""
             SELECT q.quote_price_cents,q.quote_quantity,q.quote_date,q.status,
-                   b.purchase_price_cents,c.name AS customer_name
+                   b.purchase_price_cents,CASE WHEN c.deleted_at IS NULL THEN c.name ELSE c.name||'（已归档）' END AS customer_name
             FROM quotes q
             JOIN batches b ON q.batch_id=b.id
             JOIN products p ON b.product_id=p.id
@@ -1007,7 +1002,7 @@ def list_stale_quotes(status: str, cutoff: str, today: str, db_path=None) -> lis
             for row in conn.execute(
                 f"""
                 SELECT q.id,q.quote_date,q.quote_price_cents,q.quote_quantity,q.remark,
-                       p.series,p.cpu,p.ram,p.storage,p.gpu,c.name AS customer_name,
+                       p.series,p.cpu,p.ram,p.storage,p.gpu,CASE WHEN c.deleted_at IS NULL THEN c.name ELSE c.name||'（已归档）' END AS customer_name,
                        CAST(julianday(?) - julianday({reference_date}) AS INTEGER) AS days_ago
                 FROM quotes q
                 LEFT JOIN shipment_snapshots ss ON ss.quote_id=q.id
@@ -1111,18 +1106,24 @@ def get_slow_movers(date_from: str, date_to: str, db_path=None) -> list[dict]:
         conn.close()
 
 
-def collect_reconciliation_snapshot(db_path=None, *, conn=None) -> dict:
+def collect_reconciliation_snapshot(db_path=None, *, conn=None, require_current=False) -> dict:
     """Collect read-only consistency facts; policy lives in ReconciliationService."""
     owns_connection = conn is None
     if owns_connection:
         conn = connect(db_path, read_only=True)
     try:
-        integrity_rows = [
-            row[0] for row in conn.execute("PRAGMA integrity_check").fetchall()
-        ]
-        foreign_key_rows = [
-            dict(row) for row in conn.execute("PRAGMA foreign_key_check").fetchall()
-        ]
+        if owns_connection:
+            conn.execute("BEGIN")
+        if require_current:
+            # Startup and recovery require strict schema + integrity + FK checks.
+            # Keep the same read snapshot throughout. No reusable "already OK" flag.
+            from src.models.migrations import verify_current_database
+            if not conn.in_transaction:
+                raise RuntimeError("结构检查与业务对账必须使用同一事务")
+            integrity_rows, foreign_key_rows = verify_current_database(conn)
+        else:
+            integrity_rows = [row[0] for row in conn.execute("PRAGMA integrity_check")]
+            foreign_key_rows = [dict(row) for row in conn.execute("PRAGMA foreign_key_check")]
         inventory_issues = [
             dict(row)
             for row in conn.execute(
@@ -1351,10 +1352,14 @@ def collect_reconciliation_snapshot(db_path=None, *, conn=None) -> dict:
                      OR EXISTS (SELECT 1 FROM json_each(r.warnings_json) WHERE type!='text')))
                OR (r.sales_return_id IS NOT NULL AND (
                      json_extract(r.input_json,'$.quote_id') IS NOT sr.quote_id
-                     OR json_extract(r.input_json,'$.quantity') IS NOT sr.quantity))
+                     OR json_extract(r.input_json,'$.quantity') IS NOT sr.quantity
+                     OR json_extract(r.input_json,'$.cash_refund_cents') IS NOT sr.cash_refund_cents
+                     OR json_extract(r.input_json,'$.refund_account_id') IS NOT sr.account_id))
                OR (r.purchase_return_id IS NOT NULL AND (
                      json_extract(r.input_json,'$.batch_id') IS NOT pr.batch_id
-                     OR json_extract(r.input_json,'$.quantity') IS NOT pr.quantity))
+                     OR json_extract(r.input_json,'$.quantity') IS NOT pr.quantity
+                     OR json_extract(r.input_json,'$.cash_refund_cents') IS NOT pr.cash_refund_cents
+                     OR json_extract(r.input_json,'$.refund_account_id') IS NOT pr.account_id))
         """)]
         table_counts = {
             table: conn.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
@@ -1376,6 +1381,7 @@ def collect_reconciliation_snapshot(db_path=None, *, conn=None) -> dict:
             "supplier_balances": supplier_balance_issues,
             "amounts": amount_issues,
             "prices": inspect_prices(conn),
+            "postings": PostingChecks(conn, full=True).scan(),
             "receivables": receivable_issues,
             "net_allocations": net_allocation_issues,
             "payment_owners": owner_issues,
@@ -1389,17 +1395,17 @@ def collect_reconciliation_snapshot(db_path=None, *, conn=None) -> dict:
             conn.close()
 
 
-def collect_reconciliation_snapshots(db_path=None, *, conn=None) -> tuple[dict, dict]:
+def collect_reconciliation_snapshots(db_path=None, *, conn=None, require_current=False) -> tuple[dict, dict]:
     """Read both reconciliation domains from the same SQLite snapshot."""
     if conn is not None:
         return (
-            collect_reconciliation_snapshot(conn=conn),
+            collect_reconciliation_snapshot(conn=conn, require_current=require_current),
             collect_finance_reconciliation_snapshot(conn=conn),
         )
     conn = connect(db_path, read_only=True)
     try:
         conn.execute("BEGIN")
-        return collect_reconciliation_snapshots(conn=conn)
+        return collect_reconciliation_snapshots(conn=conn, require_current=require_current)
     finally:
         conn.close()
 

@@ -16,6 +16,7 @@ from tempfile import TemporaryDirectory
 from typing import Iterator
 
 from src.diagnostics import transaction_event
+from src.models.write_guard import register_writer
 
 
 def get_app_path() -> Path:
@@ -53,6 +54,13 @@ class DatabaseWriteBlocked(PermissionError):
 
 
 _restricted_databases: Counter[Path] = Counter()
+_failed_restores: set[Path] = set()
+
+
+def stop_after_failed_restore(path: Path) -> None:
+    # A double failure is fatal for this process, including maintenance retries.
+    _failed_restores.add(path.resolve())
+
 _maintenance_target: ContextVar[Path | None] = ContextVar("maintenance_target", default=None)
 
 
@@ -80,6 +88,8 @@ def _allow_database_maintenance(db_path):
 
 def _require_database_write(path: Path) -> None:
     target = path.resolve()
+    if target in _failed_restores:
+        raise DatabaseWriteBlocked("恢复与回滚均失败，已停止该库写入，请保留现场并退出")
     if _restricted_databases[target] and _maintenance_target.get() != target:
         raise DatabaseWriteBlocked("当前业务库处于只读保护，业务写入已暂停")
 
@@ -90,6 +100,7 @@ def connect(db_path: str | os.PathLike[str] | None = None, *, read_only: bool = 
         _require_database_write(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(path)
+        register_writer(conn)
     else:
         conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
@@ -105,6 +116,7 @@ def isolated_preview(source):
     """Clone a read snapshot for disposable maintenance trials, including committed WAL."""
     trial = sqlite3.connect(":memory:")
     try:
+        register_writer(trial)
         trial.row_factory = sqlite3.Row
         source.backup(trial)
         trial.execute("PRAGMA foreign_keys=ON")

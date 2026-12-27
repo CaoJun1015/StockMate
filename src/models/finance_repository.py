@@ -260,13 +260,14 @@ def ledger_entry_has_reversal(conn: sqlite3.Connection, entry_id: int) -> bool:
 
 
 def account_balance_cents(conn: sqlite3.Connection, account_id: int) -> int:
-    return int(
-        conn.execute(
-            "SELECT COALESCE(SUM(debit_cents-credit_cents),0) "
-            "FROM ledger_lines WHERE account_id=?",
-            (account_id,),
-        ).fetchone()[0]
-    )
+    value = conn.execute(
+        "SELECT COALESCE(SUM(debit_cents-credit_cents),0) "
+        "FROM ledger_lines WHERE account_id=?",
+        (account_id,),
+    ).fetchone()[0]
+    if type(value) is not int:
+        raise OverflowError(f"账户 #{account_id} 账面余额不是整数分")
+    return value
 
 
 def party_balance_cents(conn, customer, owner_id):
@@ -688,7 +689,7 @@ def update_import_finance_settings(
     created_at: str | None = None,
 ) -> None:
     conn.execute(
-        "UPDATE finance_settings SET enabled_at=?,initialized_at=?,created_at=COALESCE(?,created_at) WHERE id=1",
+        "UPDATE finance_settings SET enabled_at=?,initialized_at=?,created_at=? WHERE id=1",
         (enabled_at, initialized_at, created_at),
     )
 

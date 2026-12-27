@@ -13,7 +13,7 @@ from src.utils.money import format_yuan
 
 
 def action_list(kind, data):
-    if data.get("deleted_at"):
+    if data.get("deleted_at") or data.get("party_archived_at"):
         return []
     enabled = data["enabled"]
     if kind == "客户":

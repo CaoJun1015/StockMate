@@ -4,6 +4,7 @@ from hashlib import sha256
 import json
 
 from src.models.queries import BACKUP_TABLES
+from src.models.write_guard import check_guards
 from src.models.repositories import update_quote_repair_cache
 
 
@@ -19,7 +20,7 @@ def snapshot_digest(conn):
 
 def maintenance_blocker(conn):
     # Unknown triggers could change original evidence on a cache or audit write.
-    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='trigger'").fetchone():
+    if not check_guards(conn, exact=True):
         return "数据库包含额外触发器，无法保证只修改清单内的字段。请保留原库并联系维护人员。"
     if not conn.execute("SELECT 1 FROM finance_settings WHERE id=1 AND enabled_at IS NOT NULL").fetchone():
         return "尚未启用财务账本，无法按完整凭证复核。请先人工核对期初数据。"

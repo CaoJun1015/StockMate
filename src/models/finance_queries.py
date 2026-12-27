@@ -89,7 +89,7 @@ def list_account_transactions(
                 SELECT e.id,e.entry_date,e.event_type,e.source_type,e.source_id,
                        e.status,e.remark,e.reason,a.id AS account_id,
                        a.name AS account_name,l.debit_cents,l.credit_cents,
-                       c.name AS customer_name,s.name AS supplier_name
+                       CASE WHEN c.deleted_at IS NULL THEN c.name ELSE c.name||'（已归档）' END AS customer_name,CASE WHEN s.deleted_at IS NULL THEN s.name ELSE s.name||'（已归档）' END AS supplier_name
                 FROM ledger_lines l
                 JOIN ledger_entries e ON e.id=l.entry_id
                 JOIN ledger_accounts a ON a.id=l.account_id
@@ -258,8 +258,8 @@ def list_operating_entries(
             for row in conn.execute(
                 f"""
                 SELECT e.*,
-                       MAX(c.name) AS customer_name,
-                       MAX(s.name) AS supplier_name,
+                       MAX(CASE WHEN c.deleted_at IS NULL THEN c.name ELSE c.name||'（已归档）' END) AS customer_name,
+                       MAX(CASE WHEN s.deleted_at IS NULL THEN s.name ELSE s.name||'（已归档）' END) AS supplier_name,
                        COALESCE(SUM(l.debit_cents),0) AS debit_total_cents,
                        COALESCE(SUM(
                            CASE WHEN a.is_system=0
@@ -295,8 +295,8 @@ def get_operating_entry_detail(entry_id: int, db_path=None) -> dict | None:
             dict(row)
             for row in conn.execute(
                 """
-                SELECT l.*,a.code,a.name AS account_name,c.name AS customer_name,
-                       s.name AS supplier_name,fc.name AS category_name
+                SELECT l.*,a.code,a.name AS account_name,CASE WHEN c.deleted_at IS NULL THEN c.name ELSE c.name||'（已归档）' END AS customer_name,
+                       CASE WHEN s.deleted_at IS NULL THEN s.name ELSE s.name||'（已归档）' END AS supplier_name,fc.name AS category_name
                 FROM ledger_lines l
                 JOIN ledger_accounts a ON a.id=l.account_id
                 LEFT JOIN customers c ON c.id=l.customer_id
@@ -424,37 +424,47 @@ def counterparty_rows(conn, kind, *, include_settled=False, party_id=None):
                               WHERE batch_id=b.id),0) due
             FROM batches b WHERE b.deleted_at IS NULL
         """
+    # The payment preview requests one party. Restrict by original owner
+    # before grouping, never by the owner of a linked order or refund. All
+    # allocations, reversals and refunds of the selected payments still count.
+    allocation_scope = payment_scope = ledger_scope = ""
+    if party_id is not None:
+        items += " AND q.customer_id=:party" if customer else " AND b.supplier_id=:party"
+        allocation_scope = f"WHERE payment_id IN (SELECT id FROM payments WHERE {owner}=:party)"
+        payment_scope = f"AND p.{owner}=:party"
+        ledger_scope = f"AND l.{owner}=:party"
     rows = conn.execute(f"""
         WITH items AS ({items}),
         outstanding AS (
             SELECT party, SUM(due) amount,COUNT(*) n,MIN(day) oldest
             FROM items WHERE due>0 GROUP BY party
         ), applied AS (
-            SELECT payment_id,SUM(amount_cents) amount FROM {allocations} GROUP BY payment_id
+            SELECT payment_id,SUM(amount_cents) amount FROM {allocations} {allocation_scope} GROUP BY payment_id
         ), refunded AS (
-            SELECT payment_id,SUM(amount_cents) amount FROM payment_refund_allocations GROUP BY payment_id
+            SELECT payment_id,SUM(amount_cents) amount FROM payment_refund_allocations {allocation_scope} GROUP BY payment_id
         ), advances AS (
             SELECT p.{owner} party,
                    SUM(p.amount_cents-COALESCE(a.amount,0)-COALESCE(f.amount,0)) amount
             FROM payments p LEFT JOIN applied a ON a.payment_id=p.id
             LEFT JOIN refunded f ON f.payment_id=p.id
-            WHERE p.type=? AND p.entry_kind='payment'
+            WHERE p.type=:direction AND p.entry_kind='payment' {payment_scope}
               AND NOT EXISTS (SELECT 1 FROM payments r WHERE r.reversal_of_id=p.id)
             GROUP BY p.{owner}
         ), ledger AS (
-            SELECT l.{owner} party,SUM(l.debit_cents-l.credit_cents)*? amount
+            SELECT l.{owner} party,SUM(l.debit_cents-l.credit_cents)*:sign amount
             FROM ledger_lines l JOIN ledger_accounts a ON a.id=l.account_id
-            WHERE a.code=? GROUP BY l.{owner}
+            WHERE a.code=:code {ledger_scope} GROUP BY l.{owner}
         )
-        SELECT p.id,p.name,p.wechat,p.phone,COALESCE(o.amount,0) open_cents,
+        SELECT p.id,CASE WHEN p.deleted_at IS NULL THEN p.name ELSE p.name||'（已归档）' END AS name,
+               p.deleted_at,p.wechat,p.phone,COALESCE(o.amount,0) open_cents,
                COALESCE(o.n,0) open_item_count,o.oldest oldest_open_date,
                COALESCE(v.amount,0) advance_cents,COALESCE(l.amount,0) balance_cents,
                EXISTS(SELECT 1 FROM finance_settings WHERE enabled_at IS NOT NULL) enabled
         FROM {table} p LEFT JOIN outstanding o ON o.party=p.id
         LEFT JOIN advances v ON v.party=p.id LEFT JOIN ledger l ON l.party=p.id
-        WHERE p.deleted_at IS NULL AND (? IS NULL OR p.id=?)
+        WHERE (:party IS NULL OR p.id=:party)
         ORDER BY ABS(COALESCE(l.amount,0)) DESC,p.id
-    """, (direction, 1 if customer else -1, code, party_id, party_id))
+    """, {"direction": direction, "sign": 1 if customer else -1, "code": code, "party": party_id})
     result = []
     for raw in rows:
         row = dict(raw)
@@ -496,7 +506,7 @@ def get_profit_report(
         "quote": ("COALESCE(l.quote_id,0)", "CAST(l.quote_id AS TEXT)"),
         "customer": (
             "COALESCE(l.customer_id,0)",
-            "COALESCE(c.name,'未关联客户')",
+            "COALESCE(CASE WHEN c.deleted_at IS NULL THEN c.name ELSE c.name||'（已归档）' END,'未关联客户')",
         ),
         "product": (
             "COALESCE(p.id,0)",
@@ -692,7 +702,6 @@ def collect_finance_reconciliation_snapshot(db_path=None, *, conn=None) -> dict:
                     AND l.account_id=(
                         SELECT id FROM ledger_accounts WHERE code='AR'
                     )
-                WHERE c.deleted_at IS NULL
                 GROUP BY c.id
                 HAVING business_cents!=ledger_cents
                 """
@@ -738,18 +747,18 @@ def collect_finance_reconciliation_snapshot(db_path=None, *, conn=None) -> dict:
         ).fetchone()[0])
         allocation_issues = [dict(row) for row in conn.execute(
             """
+            WITH costs AS (
+                SELECT entry_id,SUM(debit_cents-credit_cents) AS cost
+                FROM ledger_lines
+                WHERE account_id=(SELECT id FROM ledger_accounts WHERE code='COGS')
+                GROUP BY entry_id
+            )
             SELECT ss.id,ss.quantity,ss.cost_cents,
                    COALESCE(SUM(sa.quantity),0) allocated_quantity,
                    COALESCE(SUM(sa.cost_cents),0) allocated_cost,
-                   COALESCE((
-                       SELECT SUM(l.debit_cents-l.credit_cents)
-                       FROM ledger_lines l
-                       WHERE l.entry_id=ss.ledger_entry_id
-                         AND l.account_id=(
-                             SELECT id FROM ledger_accounts WHERE code='COGS'
-                         )
-                   ),0) shipment_ledger_cost
+                   COALESCE(costs.cost,0) shipment_ledger_cost
             FROM shipment_snapshots ss
+            LEFT JOIN costs ON costs.entry_id=ss.ledger_entry_id
             LEFT JOIN shipment_allocations sa ON sa.shipment_snapshot_id=ss.id
             GROUP BY ss.id
             HAVING ss.quantity!=allocated_quantity OR ss.cost_cents!=allocated_cost

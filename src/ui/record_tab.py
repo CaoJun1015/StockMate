@@ -408,7 +408,9 @@ class RecordTab(QWidget):
         if row < 0:
             QMessageBox.warning(self, "提示", "请先选择一条报价记录")
             return
-        quote_id = int(self.record_table.item(row, 0).text())
+        self._edit_quote(int(self.record_table.item(row, 0).text()))
+
+    def _edit_quote(self, quote_id):
         quote = get_quote_detail(quote_id)
         if not quote:
             QMessageBox.warning(self, "错误", "无法获取报价记录信息")
@@ -509,6 +511,19 @@ class RecordTab(QWidget):
             QMessageBox.warning(self, "提示", f"当前状态为「{status}」，只有「待确认」或「已报价」状态的订单可以出库")
             return
 
+        if quote.get("customer_archived_at"):
+            QMessageBox.warning(self, "客户已归档", f"请到客户管理恢复原客户 #{quote['customer_id']}，再重新确认出库。")
+            return
+        if not quote.get("customer_id"):
+            if quote.get("received_amount_cents"):
+                QMessageBox.warning(self, "无法补选客户", "此单已有收款分配，请先核查原始凭证。")
+                return
+            if QMessageBox.question(self, "出库须选择客户",
+                    f"报价 #{quote_id} 未选择客户。现在编辑原报价吗？保存后请重新确认出库。",
+                    defaultButton=QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
+                self._edit_quote(quote_id)
+            return
+
         batch = get_batch_detail(quote.get("batch_id"))
         product_id = batch["product_id"] if batch else None
 
@@ -520,6 +535,7 @@ class RecordTab(QWidget):
 
         diagnostics.emit("validation.completed", "passed", entity_id=quote_id)
         request_key = uuid4().hex
+        from src.services.inventory_service import shipment_confirmation
         dlg = ShipmentDialog(self, quote, batches)
         if dlg.exec():
             data = dlg.get_data()
@@ -528,6 +544,7 @@ class RecordTab(QWidget):
                     quote_id,
                     request_key=request_key,
                     shipped_date=data.get("shipped_date"),
+                    expected_shipment=shipment_confirmation(quote, batches, data.get("allocations")),
                     allocations=data.get("allocations"),
                     remark=data.get("remark", ""),
                 )

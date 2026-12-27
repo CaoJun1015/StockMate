@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from uuid import uuid4
 
+from src.services.party_service import check_opening_parties
 from src.models.connection import transaction
 from src.models.finance_repository import (
-    account_balance_cents,
     add_supplier_payment_allocation,
     finance_setup_control_totals,
     find_ledger_entry_by_key,
@@ -31,7 +31,8 @@ from src.models.finance_repository import (
     update_ledger_account,
 )
 from src.models.repositories import audit
-from src.services.funds import impact_for, verify_funds
+from src.models.posting_checks import PostingChecks
+from src.services.funds import funds_audit, impact_for, verify_funds
 from src.services.business_request import document_id
 from src.services.exceptions import (
     DataConflictError,
@@ -132,6 +133,7 @@ class FinanceService:
             settings = get_finance_settings(conn)
             if settings.get("enabled_at"):
                 raise DataConflictError("财务已经启用，不能重复初始化")
+            check_opening_parties(conn)
             account_ids: list[int] = []
             for index, item in enumerate(accounts):
                 name = str(item.get("name", "")).strip()
@@ -617,10 +619,9 @@ class FinanceService:
     ) -> int | None:
         with transaction(self.db_path) as conn:
             LedgerPostingService.require_enabled(conn, entry_date)
-            LedgerPostingService.require_cash_account(conn, account_id)
-            current = account_balance_cents(conn, account_id)
-            delta = actual_balance_cents - current
-            impact = verify_funds(impact_for(conn, account_id, delta), expected_funds, confirm_negative, adjustment=True)
+            preview = impact_for(conn, account_id, actual_balance_cents, actual=True)
+            impact = verify_funds(preview, expected_funds, confirm_negative, adjustment=True)
+            delta = preview.after_cents - preview.before_cents
             if delta == 0:
                 return None
             if not reason.strip():
@@ -648,8 +649,14 @@ class FinanceService:
                 lines=lines,
                 reason=reason,
             )
-            if impact:
-                audit(conn, "ledger_entries", entry_id, "funds_preview", after=impact)
+            if impact_for(conn, account_id, 0).before_cents != actual_balance_cents:
+                raise DataConflictError(f"账户 #{account_id} 核对后余额与实盘不符")
+            evidence = impact or funds_audit(preview, False)
+            audit(conn, "ledger_entries", entry_id, "funds_preview", after=evidence)
+            check = PostingChecks(conn)
+            check.adjustment(entry_id, token, entry_date, preview, evidence)
+            if check.issues:
+                raise DataConflictError("；".join(item[3] for item in check.issues))
             return entry_id
 
     def void_entry(

@@ -25,6 +25,7 @@ class ReconciliationReport:
     issues: tuple[ReconciliationIssue, ...] = ()
     metrics: dict[str, object] = field(default_factory=dict)
     zero_prices: tuple[str, ...] = ()
+    notices: tuple[str, ...] = ()
 
     @property
     def is_clean(self) -> bool:
@@ -43,7 +44,12 @@ class ReconciliationReport:
                 "（仅记录，不视为故障）"
             ),
         ]
-        if self.is_clean:
+        if self.notices:
+            lines.append(f"需人工核实或关注 {len(self.notices)} 项，不自动更改历史。")
+            lines.extend(self.notices)
+        if self.is_clean and self.notices:
+            lines.append("结果：未发现阻断项，以上提示仍需核实。")
+        elif self.is_clean:
             lines.append("结果：库存、账务、外键和金额一致性检查全部通过。")
         else:
             lines.append(f"结果：发现 {len(self.issues)} 个需要处理的问题：")
@@ -66,10 +72,16 @@ class ReconciliationService:
     def __init__(self, db_path=None):
         self.db_path = db_path
 
-    def run(self, *, conn=None) -> ReconciliationReport:
-        snapshot, finance = collect_reconciliation_snapshots(self.db_path, conn=conn)
+    def run(self, *, conn=None, require_current=False) -> ReconciliationReport:
+        snapshot, finance = collect_reconciliation_snapshots(
+            self.db_path, conn=conn, require_current=require_current)
         issues: list[ReconciliationIssue] = []
-        price_issues, zero_prices = snapshot["prices"]
+        price_issues, zero_prices, notices = snapshot["prices"]
+        posting_issues, posting_notes = snapshot["postings"]
+        notices.extend(posting_notes)
+        for code, table, number, message in posting_issues:
+            issues.append(ReconciliationIssue(code, message, table, number,
+                recommendation="请比对收付原单、出库分配、退款凭证和可信备份，不要直接改账"))
         for code, table, number, message in price_issues:
             issues.append(ReconciliationIssue(code, message, table, number,
                 recommendation="核对历史备份、原单和最近一次价格变更记录，不要直接改价"))
@@ -364,7 +376,7 @@ class ReconciliationService:
         return ReconciliationReport(
             checked_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             issues=tuple(issues),
-            zero_prices=zero_prices,
+            zero_prices=zero_prices, notices=tuple(notices),
             metrics={
                 "table_counts": snapshot["table_counts"],
                 "historical_stock_batches": snapshot["historical_stock_batches"],

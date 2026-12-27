@@ -50,7 +50,7 @@ from src.ui.supplier_tab import SupplierTab
 from src.ui.finance_tab import FinanceTab
 from src.ui.utils import _validate_date, _global_excepthook
 from src.ui.background_tasks import (
-    has_background_tasks, write_text_atomically,
+    has_background_tasks, wait_for_database, write_text_atomically,
 )
 from src.models.connection import (
     get_backup_dir,
@@ -353,7 +353,7 @@ class MainWindow(QMainWindow):
 
     def on_reconcile_database(self):
         try:
-            report = ReconciliationService().run()
+            report = wait_for_database(self, "正在核对账本、库存和往来…", ReconciliationService().run)
         except Exception as exc:
             self.data_state = "对账未完成"
             self._update_data_button()
@@ -372,7 +372,7 @@ class MainWindow(QMainWindow):
     @guarded_action
     def on_export_reconciliation_report(self):
         try:
-            report = ReconciliationService().run()
+            report = wait_for_database(self, "正在核对账本、库存和往来…", ReconciliationService().run)
         except Exception as exc:
             QMessageBox.critical(self, "导出失败", f"无法生成自动对账报告：\n{exc}")
             return
@@ -434,7 +434,8 @@ class MainWindow(QMainWindow):
 
     def on_create_database_backup(self):
         try:
-            backup = self.regular_backup.run(self.db_path)
+            status, path = self.regular_backup, self.db_path
+            backup = wait_for_database(self, "正在创建并验证备份…", lambda: status.run(path))
         except Exception as exc:
             QMessageBox.critical(self, "备份失败", str(exc))
             return
@@ -682,9 +683,9 @@ class MainWindow(QMainWindow):
         """导出全量数据为 JSON 格式"""
         from src.utils.json_export import export_all_to_json
         try:
-            output_path = export_all_to_json()
+            output_path = wait_for_database(self, "正在核验并导出 JSON 备份…", export_all_to_json)
             QMessageBox.information(self, "导出成功",
-                f"JSON 备份已保存，请使用 1.19.2 或更新版本恢复。\n\n文件位置：{output_path}")
+                f"JSON 备份已保存，请使用支持 schema 10 的版本恢复。\n\n文件位置：{output_path}")
         except Exception as exc:
             QMessageBox.critical(self, "导出失败", f"导出时发生错误:\n{exc}")
 
@@ -713,7 +714,7 @@ class MainWindow(QMainWindow):
 
 
 def _run_restricted_startup(app, assessment):
-    with restrict_database_writes(assessment.path):
+    with restrict_database_writes(assessment.path), restrict_database_writes(assessment.original_path or assessment.path):
         recovery = StartupRecoveryWindow(assessment)
         recovery.show()
         return _event_loop(app, recovery)
@@ -788,13 +789,24 @@ def _open_workspace(app):
         assessment = StartupAssessment(StartupMode.RECOVERY, path, failed_stage="确认数据库来源", error=exc)
         return _run_restricted_startup(app, assessment)
 
-    assessment = inspect_database_startup(path)
+    status = BackupStatus()
+
+    def prepare():
+        assessment = inspect_database_startup(path)
+        if assessment.mode is not StartupMode.NORMAL:
+            return assessment, None
+        return assessment, finish_normal_startup(assessment, status)
+
+    try:
+        assessment, message = wait_for_database(None, "正在检查数据、核对账本并验证备份…", prepare)
+    except Exception as exc:
+        assessment = StartupAssessment(StartupMode.RECOVERY, path, failed_stage="启动检查", error=exc)
+        return _run_restricted_startup(app, assessment)
     if assessment.mode is not StartupMode.NORMAL:
         return _run_restricted_startup(app, assessment)
 
     try:
-        status = BackupStatus()
-        window = MainWindow(startup_message=finish_normal_startup(assessment, status), regular_backup=status)
+        window = MainWindow(startup_message=message, regular_backup=status)
         if creating_trial:
             window.setWindowTitle(f"{APP_DISPLAY_NAME} · 旧库副本试用")
         if getattr(sys, "frozen", False):

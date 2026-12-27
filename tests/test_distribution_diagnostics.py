@@ -114,6 +114,37 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(events[-1]["result"], "partial_success")
         self.assertIn("committed", [r["result"] for r in events])
 
+    def _release_window(self, window):
+        # Match the application event loop. close() alone can leave Qt children
+        # held by Python table callbacks until after QApplication is destroyed.
+        from PyQt6.QtCore import QEvent
+        window.close()
+        window.deleteLater()
+        self.app.sendPostedEvents(window, QEvent.Type.DeferredDelete)
+
+    def test_original_party_restore_buttons(self):
+        from PyQt6.QtWidgets import QPushButton, QMessageBox
+        from src.main import MainWindow
+        from src.services.party_service import CustomerService, SupplierService
+        migrate_database(self.db)
+        window = MainWindow()
+        self.addCleanup(self._release_window, window)
+        for tab, service in ((window.customer_tab, CustomerService(self.db)),
+                             (window.supplier_tab, SupplierService(self.db))):
+            number = service.create(name="原档案")
+            service.delete(number)
+            button, = [b for b in tab.findChildren(QPushButton) if b.text() == "恢复原档案…"]
+            def pick(parent, title, label, options, *args):
+                return options[0], True
+            with patch("src.ui.party_restore.QInputDialog.getItem", side_effect=pick), \
+                 patch("src.ui.party_restore.QInputDialog.getText", return_value=("核验完成", True)), \
+                 patch("src.ui.party_restore.QMessageBox.exec", side_effect=[
+                     QMessageBox.StandardButton.No, QMessageBox.StandardButton.Yes]):
+                button.click()
+                self.assertEqual(service.archived()[0]["id"], number)
+                button.click()
+                self.assertFalse(service.archived())
+
     def test_real_window_rejection_and_shipment(self):
         """D01/D02: use the actual window handlers and services with disposable stock."""
         from datetime import date
@@ -134,7 +165,7 @@ class RuntimeTests(unittest.TestCase):
         OrderService(self.db).create_quote(batch_id=batch, customer_id=customer, quote_price_cents=250,
                                           quote_quantity=1, quote_date=today)
         window = MainWindow()
-        self.addCleanup(window.close)
+        self.addCleanup(self._release_window, window)
         tab = window.record_tab
         with patch("src.ui.record_tab.QMessageBox.warning"):
             tab.record_table.setCurrentCell(-1, -1)
@@ -258,7 +289,7 @@ class RuntimeTests(unittest.TestCase):
         from src.main import MainWindow
         from src.ui.dialogs import SNLifecycleDialog
         window = MainWindow()
-        self.addCleanup(window.close)
+        self.addCleanup(self._release_window, window)
         tab = window.record_tab
         self.assertFalse(tab.receive_btn.isEnabled())
         self.assertTrue(any(r.get("control")=="receipt_payment" and not r["enabled"] for r in self.session.recent))
@@ -270,7 +301,14 @@ class RuntimeTests(unittest.TestCase):
             detail.return_value = {"status": "已取消"}
             tab.on_ship_quote()
             self.assertEqual(self.session.recent[-2]["error_code"], "INVALID_ORDER_STATE")
-            detail.return_value = {"status": "已报价"}
+            detail.return_value = {"id": 11, "status": "已报价", "customer_id": None}
+            from PyQt6.QtWidgets import QMessageBox
+            with patch("src.ui.record_tab.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes), \
+                 patch.object(tab, "_edit_quote") as edit, patch("src.ui.record_tab.ShipmentDialog") as blocked:
+                tab.on_ship_quote()
+                edit.assert_called_once_with(11)
+                blocked.assert_not_called()
+            detail.return_value = {"status": "已报价", "customer_id": 1}
             with patch("src.ui.record_tab.get_batch_detail", return_value={"product_id":1}), \
                  patch("src.ui.record_tab.list_batches", return_value=[{}]), \
                  patch("src.ui.record_tab.ShipmentDialog") as form:
@@ -562,7 +600,9 @@ InventoryService(db).receive_batch(product_id=product, purchase_price_cents=100,
         from src.models.connection import transaction
         import uuid
         migrate_database(self.db)
+        from src.models.write_guard import register_writer
         ro = sqlite3.connect(self.db.as_uri()+"?mode=ro",uri=True)
+        register_writer(ro)  # exercise SQLITE_READONLY independently of the writer gate
         try:
             with self.assertRaises(sqlite3.OperationalError) as readonly:
                 ro.execute("insert into products(series) values('模拟')")
@@ -589,6 +629,7 @@ InventoryService(db).receive_batch(product_id=product, purchase_price_cents=100,
         state = diagnostics.transaction_state.set(None)
         try:
             conn = sqlite3.connect(self.db,factory=Ambiguous)
+            register_writer(conn)
             with patch("src.models.connection.connect",return_value=conn), self.assertRaises(sqlite3.Error):
                 with transaction(self.db) as db:
                     db.execute("insert into products(series) values('模拟')")

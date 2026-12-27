@@ -1,6 +1,6 @@
 """Current SQLite schema."""
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 BUSINESS_REQUEST_SCHEMA = """
 CREATE TABLE IF NOT EXISTS business_requests (

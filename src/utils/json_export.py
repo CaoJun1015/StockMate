@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from itertools import count
@@ -15,10 +16,13 @@ from src.models.finance_repository import (
     update_import_finance_settings,
     update_import_ledger_links,
 )
-from src.models.amount_checks import FACT_COLUMNS, validate_facts, verify_imported_facts
+from src.models.backup_contract import validate_records, verify_import
+from src.models.amount_checks import unique_object, FACT_COLUMNS, validate_facts, verify_imported_facts
 from src.models.queries import export_backup_data, BACKUP_TABLES
 from src.models.schema import SCHEMA_VERSION
-from src.models.repositories import import_record, update_import_payment_links
+from src.models.repositories import (
+    import_group, import_record, require_empty_import_target, update_import_payment_links,
+)
 from src.utils.tax import valid_tax_rate
 from src.version import APP_VERSION
 
@@ -40,6 +44,31 @@ def _publish_new_json(temporary: Path, preferred: Path) -> Path:
         return target
 
 
+def _write_backup(stream, document):
+    """Frame the envelope once, encode whole rows without duplicating a large document."""
+    encode = json.JSONEncoder(ensure_ascii=False, allow_nan=False).encode
+    stream.write("{")
+    for index, (key, value) in enumerate(document.items()):
+        if index:
+            stream.write(",")
+        stream.write("\n  " + encode(key) + ": ")
+        if key != "data":
+            json.dump(value, stream, ensure_ascii=False, allow_nan=False)
+            continue
+        stream.write("{")
+        for number, (table, rows) in enumerate(value.items()):
+            if number:
+                stream.write(",")
+            stream.write("\n    " + encode(table) + ": [")
+            for position, record in enumerate(rows):
+                if position:
+                    stream.write(",")
+                stream.write("\n      " + encode(record))
+            stream.write("\n    ]")
+        stream.write("\n  }")
+    stream.write("\n}")
+
+
 def export_all_to_json(output_path=None, db_path=None):
     """Keep every automatic export. An explicit output path retains replace semantics."""
     automatic = not output_path
@@ -59,12 +88,13 @@ def export_all_to_json(output_path=None, db_path=None):
         "money_unit": "cents",
         "data": export_backup_data(db_path),
     }
+    validate_records(document["data"])
     stream = NamedTemporaryFile(mode="w", encoding="utf-8", dir=output_path.parent,
                                 prefix=".stockmate-", suffix=".tmp", delete=False)
     temporary = Path(stream.name)
     try:
         with stream:
-            json.dump(document, stream, ensure_ascii=False, indent=2)
+            _write_backup(stream, document)
         if automatic:
             output_path = _publish_new_json(temporary, output_path)
         else:
@@ -81,15 +111,6 @@ _LEGACY_YUAN = {
     "suppliers": ("balance",),
     "payments": ("amount",),
 }
-
-
-def _unique_object(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError(f"JSON 字段重复：{key}")
-        result[key] = value
-    return result
 
 
 def _normalize_values(table, row, version):
@@ -134,7 +155,7 @@ def _remap(value, mapping):
 
 def read_json_backup(json_path):
     with Path(json_path).open("r", encoding="utf-8") as stream:
-        document = json.load(stream, parse_float=Decimal, object_pairs_hook=_unique_object)
+        document = json.load(stream, parse_float=Decimal, object_pairs_hook=unique_object)
     if not isinstance(document, dict) or not isinstance(document.get("data"), dict):
         raise ValueError("无效的备份文件格式")
     modern = "backup_format" in document
@@ -142,31 +163,36 @@ def read_json_backup(json_path):
         if (document["backup_format"] != BACKUP_FORMAT or "version" in document
                 or not document.get("app_version") or "schema_version" not in document):
             raise ValueError("备份格式标识无效或版本不支持")
-    elif not document.get("version"):
+        if (set(document) != {"backup_format", "app_version", "export_time", "schema_version", "money_unit", "data"}
+                or not isinstance(document["app_version"], str)
+                or not re.fullmatch(r"v?\d+\.\d+\.\d+", document["app_version"])
+                or not isinstance(document["export_time"], str)):
+            raise ValueError("新版备份元信息无效")
+        datetime.strptime(document["export_time"], "%Y-%m-%d %H:%M:%S")
+    elif not document.get("version") or "app_version" in document:
         raise ValueError("备份缺少版本标识")
     version = document.get("schema_version", 0)
     if type(version) is not int or version < 0 or version > SCHEMA_VERSION:
         raise ValueError("备份版本高于程序支持的版本或版本格式无效")
-    if modern and version < 3:
-        raise ValueError("新版备份不支持旧版元字段格式")
+    if modern and (version < 9 or tuple(map(int, document["app_version"].lstrip("v").split("."))) < (1,19,2)):
+        raise ValueError("JSON 2 文件头与 schema 版本不匹配")
+    if not modern:
+        tag = document["version"]
+        if not isinstance(tag, str) or not re.fullmatch(r"v?\d+\.\d+(?:\.\d+)?", tag):
+            raise ValueError("旧版备份标识无效")
+        app = tuple(map(int, tag.lstrip("v").split(".")))
+        if (version > 9 or app >= (1, 19, 2)
+                or (app >= (1, 18, 1) and version != 9)
+                or (app >= (1, 17, 1) and version < 7)):
+            raise ValueError("旧版备份标识与程序版本不匹配")
     if version >= 3 and document.get("money_unit") != "cents":
         raise ValueError("此版本备份必须明确使用整数分（money_unit=cents）")
     required = {"products", "suppliers", "customers", "batches", "quotes", "payments"}
-    if version >= 4:
-        required = set(BACKUP_TABLES)
-        if version < 9:
-            required -= {"operation_logs", "price_snapshots", "price_snapshot_items"}
-        if version < 5:
-            required -= {"shipment_allocations", "inventory_movements"}
-        if version < 6:
-            required -= {"sales_return_allocations"}
-        if version < 8:
-            required.discard("business_requests")
-        if version < 7:
-            required -= {"payment_refund_allocations"}
-        if version < 9:
-            required.discard("sn_attribution_reviews")
-    missing = required - document["data"].keys()
+    tables = document["data"].keys()
+    if (tables - set(BACKUP_TABLES) or (version < 9 and "sn_attribution_reviews" in tables)
+            or (version < 8 and "business_requests" in tables)):
+        raise ValueError("备份含未知数据表或与声明的版本不符")
+    missing = required - tables
     if missing:
         raise ValueError("备份缺少必要数据表：" + "、".join(sorted(missing)))
     for table, rows in document["data"].items():
@@ -175,6 +201,9 @@ def read_json_backup(json_path):
         ids = [row.get("id") for row in rows]
         if any(type(value) is not int or value <= 0 for value in ids) or len(set(ids)) != len(ids):
             raise ValueError(f"{table} 包含无效或重复记录 ID")
+    if version >= 4:
+        validate_records(document["data"], version)
+    for table, rows in document["data"].items():
         for row in rows:
             _normalize_values(table, row, version)
     if version >= 4 and (len(document["data"]["finance_settings"]) != 1
@@ -185,7 +214,13 @@ def read_json_backup(json_path):
 
 def populate_json_database(conn, document):
     """Populate an empty database; transaction and validation belong to the service."""
+    require_empty_import_target(conn)
     payload = document["data"]
+    version = document.get("schema_version", 0)
+    full = version >= 4
+    if full:
+        validate_records(payload, version)
+        original = {name: [dict(row) for row in rows] for name, rows in payload.items()}
     tables = ("products", "suppliers", "customers", "batches", "quotes", "payments")
     stats = {table: 0 for table in tables}
     map_tables = (
@@ -295,26 +330,27 @@ def populate_json_database(conn, document):
             ),
         )
 
-    for line in payload.get("ledger_lines", []):
-        row = dict(line)
-        row["entry_id"] = _remap(
-            row.get("entry_id"), maps["ledger_entries"]
-        )
-        row["account_id"] = _remap(
-            row.get("account_id"), maps["ledger_accounts"]
-        )
-        row["customer_id"] = _remap(
-            row.get("customer_id"), maps["customers"]
-        )
-        row["supplier_id"] = _remap(
-            row.get("supplier_id"), maps["suppliers"]
-        )
-        row["quote_id"] = _remap(row.get("quote_id"), maps["quotes"])
-        row["batch_id"] = _remap(row.get("batch_id"), maps["batches"])
-        row["category_id"] = _remap(
-            row.get("category_id"), maps["finance_categories"]
-        )
-        import_record(conn, "ledger_lines", row)
+    with import_group(conn, "ledger_lines", full=full) as append:
+        for line in payload.get("ledger_lines", []):
+            row = dict(line)
+            row["entry_id"] = _remap(
+                row.get("entry_id"), maps["ledger_entries"]
+            )
+            row["account_id"] = _remap(
+                row.get("account_id"), maps["ledger_accounts"]
+            )
+            row["customer_id"] = _remap(
+                row.get("customer_id"), maps["customers"]
+            )
+            row["supplier_id"] = _remap(
+                row.get("supplier_id"), maps["suppliers"]
+            )
+            row["quote_id"] = _remap(row.get("quote_id"), maps["quotes"])
+            row["batch_id"] = _remap(row.get("batch_id"), maps["batches"])
+            row["category_id"] = _remap(
+                row.get("category_id"), maps["finance_categories"]
+            )
+            append(row)
 
     for snapshot in payload.get("shipment_snapshots", []):
         row = dict(snapshot)
@@ -388,35 +424,36 @@ def populate_json_database(conn, document):
         )
         import_record(conn, "sales_return_allocations", row)
 
-    for movement in payload.get("inventory_movements", []):
-        row = dict(movement)
-        row["product_id"] = _remap(row.get("product_id"), maps["products"])
-        row["batch_id"] = _remap(row.get("batch_id"), maps["batches"])
-        row["shipment_allocation_id"] = _remap(
-            row.get("shipment_allocation_id"), maps["shipment_allocations"]
-        )
-        row["ledger_entry_id"] = _remap(
-            row.get("ledger_entry_id"), maps["ledger_entries"]
-        )
-        source_table = {
-            "batch": "batches",
-            "quote": "quotes",
-            "sales_return": "sales_returns",
-            "purchase_return": "purchase_returns",
-        }.get(row.get("source_type"), row.get("source_type"))
-        source_map = maps.get(source_table)
-        if source_map is not None and row.get("source_id") is not None:
-            try:
-                old_source_id = int(row["source_id"])
-            except (TypeError, ValueError):
-                old_source_id = None
-            if old_source_id is not None:
-                mapped_source = _remap(old_source_id, source_map)
-                row["source_id"] = (
-                    str(mapped_source) if mapped_source is not None else None
-                )
-        # Full restore preserves IDs and event keys; repeated restores do not invent events.
-        import_record(conn, "inventory_movements", row)
+    with import_group(conn, "inventory_movements", full=full) as append:
+        for movement in payload.get("inventory_movements", []):
+            row = dict(movement)
+            row["product_id"] = _remap(row.get("product_id"), maps["products"])
+            row["batch_id"] = _remap(row.get("batch_id"), maps["batches"])
+            row["shipment_allocation_id"] = _remap(
+                row.get("shipment_allocation_id"), maps["shipment_allocations"]
+            )
+            row["ledger_entry_id"] = _remap(
+                row.get("ledger_entry_id"), maps["ledger_entries"]
+            )
+            source_table = {
+                "batch": "batches",
+                "quote": "quotes",
+                "sales_return": "sales_returns",
+                "purchase_return": "purchase_returns",
+            }.get(row.get("source_type"), row.get("source_type"))
+            source_map = maps.get(source_table)
+            if source_map is not None and row.get("source_id") is not None:
+                try:
+                    old_source_id = int(row["source_id"])
+                except (TypeError, ValueError):
+                    old_source_id = None
+                if old_source_id is not None:
+                    mapped_source = _remap(old_source_id, source_map)
+                    row["source_id"] = (
+                        str(mapped_source) if mapped_source is not None else None
+                    )
+            # Full restore preserves IDs and event keys; repeated restores do not invent events.
+            append(row)
 
     settings = payload.get("finance_settings", [])
     if settings:
@@ -429,23 +466,23 @@ def populate_json_database(conn, document):
         )
 
     # Full imports preserve explicit IDs, including the input's business references.
-    for record in payload.get("business_requests", []):
-        import_record(conn, "business_requests", record)
+    with import_group(conn, "business_requests", full=full) as append:
+        for record in payload.get("business_requests", []):
+            append(record)
 
-    for event in payload.get("audit_events", []):
-        row = dict(event)
-        entity_map = maps.get(row.get("entity_type"))
-        if entity_map is not None:
-            row["entity_id"] = _remap(row.get("entity_id"), entity_map)
-        if row.get("entity_type") == "sales_returns" and row.get("after_json"):
-            detail = json.loads(row["after_json"])
-            for item in detail.get("allocations", []):
-                item["shipment_allocation_id"] = _remap(
-                    item.get("shipment_allocation_id"), maps["shipment_allocations"]
-                )
-                item["batch_id"] = _remap(item.get("batch_id"), maps["batches"])
-            row["after_json"] = json.dumps(detail, ensure_ascii=False)
-        import_record(conn, "audit_events", row)
+    with import_group(conn, "audit_events", full=full) as append:
+        for event in payload.get("audit_events", []):
+            row = dict(event)
+            entity_map = maps.get(row.get("entity_type"))
+            if entity_map is not None:
+                row["entity_id"] = _remap(row.get("entity_id"), entity_map)
+            if row.get("entity_type") == "sales_returns" and row.get("after_json"):
+                # Validate references without reserializing historical audit text.
+                detail = json.loads(row["after_json"], object_pairs_hook=unique_object)
+                for item in detail.get("allocations", []):
+                    _remap(item.get("shipment_allocation_id"), maps["shipment_allocations"])
+                    _remap(item.get("batch_id"), maps["batches"])
+            append(row)
 
     for review in payload.get("sn_attribution_reviews", []):
         row = dict(review)
@@ -456,9 +493,13 @@ def populate_json_database(conn, document):
         import_record(conn, "sn_attribution_reviews", row)
 
     for table in ("operation_logs", "price_snapshots", "price_snapshot_items"):
-        for record in payload.get(table, []):
-            import_record(conn, table, dict(record))
-    verify_imported_facts(conn, payload)
+        with import_group(conn, table, full=full) as append:
+            for record in payload.get(table, []):
+                append(dict(record))
+    if full:
+        verify_import(conn, original)
+    else:
+        verify_imported_facts(conn, payload)
     return stats
 
 

@@ -57,8 +57,9 @@ class ShipmentDialog(DraftDialog):
         layout = QFormLayout(self)
         layout.setContentsMargins(16, 16, 16, 16)
 
-        info_text = f"机型: {quote.get('series','')} {quote.get('cpu','')}\n客户: {quote.get('customer_name','')}\n数量: {quote.get('quote_quantity',1)} 台"
+        info_text = f"机型: {quote.get('series','')} {quote.get('cpu','')}\n客户: {quote.get('customer_name') or '未选择'} #{quote.get('customer_id') or '—'}\n单价: {format_yuan(quote.get('quote_price_cents', 0), decimals=2)}\n数量: {quote.get('quote_quantity',1)} 台"
         self.info_label = QLabel(info_text)
+        self.info_label.setTextFormat(Qt.TextFormat.PlainText)
         self.info_label.setObjectName("dialogInfoLabel")
         layout.addRow(self.info_label)
 
@@ -232,6 +233,9 @@ class ShipmentDialog(DraftDialog):
         return True
 
     def _validate_and_accept(self):
+        if self.quote.get("id") and (not self.quote.get("customer_id") or self.quote.get("customer_archived_at")):
+            self.scan_summary.setText("请在原报价选择有效客户并保存，再重新确认出库。")
+            return
         for edit, raw in ((self.scan_edit, self.scan_edit.text()),
                           (self.paste_edit, self.paste_edit.toPlainText())):
             if raw.strip():
@@ -508,7 +512,8 @@ class StatementDialog(QDialog):
         self.customer_combo = QComboBox()
         self.customer_combo.setEditable(True)
         self.customer_combo.setPlaceholderText("选择或输入客户...")
-        customers = list_customers()
+        from src.models.finance_queries import list_counterparty_balances
+        customers = list_counterparty_balances("customer", include_settled=True)
         for c in customers:
             self.customer_combo.addItem(f"{c['name']} #{c['id']}", c["id"])
         top_row.addWidget(self.customer_combo)

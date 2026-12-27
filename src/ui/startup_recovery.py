@@ -1,5 +1,6 @@
 """Read-only history and recovery UI for a database blocked at startup."""
 
+from contextlib import ExitStack
 from pathlib import Path
 
 from PyQt6.QtCore import QRegularExpression, Qt
@@ -19,7 +20,7 @@ from src.services.database_service import (
     StartupMode, RestoreRollbackError, apply_database_restore, inspect_database_startup, prepare_database_restore,
 )
 from src.services.historical_repair_service import HistoricalRepairService
-from src.ui.background_tasks import has_background_tasks
+from src.ui.background_tasks import has_background_tasks, wait_for_database
 from src.ui.diagnostic_dialog import error_dialog, export_dialog
 from src.ui.data_center import DataCenter, RestoreComparison
 from src.ui.repair_center import RepairCenter
@@ -63,13 +64,18 @@ def restore_backup_interactively(parent, file_path, db_path, *, backup_format="s
         status = getattr(parent, "regular_backup", None)
         backup = status.last_success if status else None
         expected = backup.sha256 if backup and backup.path == Path(file_path).resolve() else None
-        with restrict_database_writes(db_path), prepare_database_restore(
-                file_path, db_path, backup_format=backup_format, expected_digest=expected) as prepared:
+        with restrict_database_writes(db_path), ExitStack() as workspace:
+            def preview():
+                return workspace.enter_context(prepare_database_restore(
+                    file_path, db_path, backup_format=backup_format, expected_digest=expected))
+
+            prepared = wait_for_database(parent, "正在隔离副本中验证备份并完成对账…", preview)
             dialog = RestoreComparison(parent, prepared, recovery=isinstance(parent, StartupRecoveryWindow))
             dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
             if dialog.exec() != QDialog.DialogCode.Accepted:
                 return False
-            result = apply_database_restore(prepared, db_path)
+            result = wait_for_database(parent, "正在备份当前数据、恢复并复核…",
+                                       lambda: apply_database_restore(prepared, db_path))
     except Exception as exc:
         if result is not None:
             diagnostics.handled(exc)
@@ -307,6 +313,11 @@ class StartupRecoveryWindow(QDialog):
             error_number = f"\n错误编号 {self.error_id[:8]}" if self.error_id else ""
             self.details.setPlainText(f"业务库 {self.db_path}\n{report.format_text()}{error_number}")
             self.history.search()
+            if assessment.original_path:
+                self.heading.setText("隔离升级未通过。仅供查看历史，原业务库未切换。")
+                self.summary.setPlainText(f"原库 {assessment.original_path}\n当前显示隔离副本 {self.db_path}")
+                self.review_button.hide()
+                return
             try:
                 self.plan = HistoricalRepairService(self.db_path).audit()
             except Exception as exc:
@@ -360,6 +371,10 @@ class StartupRecoveryWindow(QDialog):
         export_dialog(self, focus_error=self.error_id)
 
     def _recheck(self):
+        if self.assessment.original_path:
+            offer_restart(self, "请重启后从原库重新试算，隔离副本不会切换为业务库。")
+            self.accept()
+            return
         assessment = inspect_database_startup(self.db_path, allow_upgrade=False)
         if assessment.mode is StartupMode.NORMAL:
             offer_restart(self, "对账通过。")

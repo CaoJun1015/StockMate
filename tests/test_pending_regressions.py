@@ -670,6 +670,13 @@ class RequestReplayTests(_Base):
             del data["data"]["business_requests"]
             document.write_text(json.dumps(data), encoding="utf-8")
             legacy = self.root / "legacy.db"
+            # JSON 2 was never emitted by schema 7. Reject a relabelled modern file.
+            with self.assertRaises(DatabaseRestoreError):
+                restore_database(document, legacy, backup_format="json")
+            self.assertFalse(legacy.exists())
+            del data["backup_format"], data["app_version"], data["data"]["sn_attribution_reviews"]
+            data["version"] = "v1.17.1"
+            document.write_text(json.dumps(data), encoding="utf-8")
             restore_database(document, legacy, backup_format="json")
             restored = export_backup_data(legacy)
             self.assertEqual(restored["business_requests"], [])
@@ -855,12 +862,28 @@ class MigrationReconcileRestoreTests(_Base):
         self._use_legacy_party_balances()
         with transaction(self.db) as conn:
             supplier = conn.execute("INSERT INTO suppliers(name) VALUES ('旧版新增供应商')").lastrowid
-        self.stock.receive_batch(
-            product_id=self.product, purchase_price_cents=1200, quantity=2,
-            date=self.day, supplier_id=supplier,
-        )
-        self.payments.record_supplier_payment(supplier, 3000, self.day, account_id=self.account)
+        # Reproduce the old writer's NULL arithmetic only while constructing
+        # the historical fixture. The current writer must reject such a cache.
+        def legacy_adjust(conn, owner, delta):
+            conn.execute("UPDATE suppliers SET balance_cents=balance_cents+? WHERE id=?", (delta, owner))
+        with patch("src.models.repositories.adjust_supplier_balance", legacy_adjust):
+            self.stock.receive_batch(
+                product_id=self.product, purchase_price_cents=1200, quantity=2,
+                date=self.day, supplier_id=supplier,
+            )
+            self.payments.record_supplier_payment(supplier, 3000, self.day, account_id=self.account)
+        self.assertIsNone(self._supplier_balance(supplier))
         return supplier
+
+    def test_missing_supplier_cache_rejects_new_business_atomically(self):
+        supplier = self._legacy_supplier_missing_balance()
+        before = export_backup_data(self.db)
+        with self.assertRaises(DataConflictError):
+            self.stock.receive_batch(product_id=self.product, purchase_price_cents=1, quantity=1,
+                                     date=self.day, supplier_id=supplier, request_key="bad-cache")
+        with self.assertRaises(DataConflictError):
+            self.payments.record_supplier_payment(supplier, 1, self.day, account_id=self.account)
+        self.assertEqual(export_backup_data(self.db), before)
 
     def test_startup_can_recover_missing_supplier_cache_without_changing_evidence(self):
         supplier = self._legacy_supplier_missing_balance()
@@ -1010,7 +1033,8 @@ class MigrationReconcileRestoreTests(_Base):
     def test_recovery_for_corruption_foreign_key_newer_and_failed_migration(self):
         corrupt = self.root / 'corrupt.db'
         corrupt.write_bytes(b'not sqlite')
-        with closing(sqlite3.connect(self.db)) as conn:
+        with closing(connect(self.db)) as conn:
+            conn.execute("PRAGMA foreign_keys=OFF")  # synthetic orphan for recovery classification
             conn.execute("INSERT INTO quotes(batch_id,quote_price_cents,quote_date) VALUES (99999,100,'2026-12-06')")
             conn.commit()
         future = self.root / 'future.db'
@@ -1041,7 +1065,8 @@ class MigrationReconcileRestoreTests(_Base):
         migrate_database(source)
         healthy = inspect_database_startup(source)
         self.assertEqual(healthy.mode, StartupMode.NORMAL)
-        with closing(sqlite3.connect(self.db)) as conn:
+        with closing(connect(self.db)) as conn:
+            conn.execute("PRAGMA foreign_keys=OFF")  # synthetic orphan for recovery classification
             conn.execute("INSERT INTO quotes(batch_id,quote_price_cents,quote_date) VALUES (99999,100,'2026-12-06')")
             conn.commit()
         with restrict_database_writes(self.db):
@@ -1099,7 +1124,7 @@ class MigrationReconcileRestoreTests(_Base):
             self.assertEqual(export_backup_data(target), evidence)
 
     def _corrupt_remaining(self, db, delta=5):
-        conn = sqlite3.connect(db)
+        conn = connect(db)
         try:
             conn.execute('UPDATE batches SET remaining = remaining + ?', (delta,))
             conn.commit()

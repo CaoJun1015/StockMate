@@ -30,13 +30,13 @@ class Hit:
 CATALOG = {
     "客户": "SELECT id,name,phone,deleted_at,'',wechat,qq,note FROM customers",
     "供应商": "SELECT id,name,phone,deleted_at,'',wechat,qq,note FROM suppliers",
-    "报价": """SELECT q.id,coalesce(c.name,'未指定')||coalesce(' #'||c.id,''),
-        p.series||' · 批次 #'||b.id,coalesce(q.deleted_at,b.deleted_at,p.deleted_at,c.deleted_at),
+    "报价": """SELECT q.id,coalesce(c.name,'未指定')||coalesce(' #'||c.id,'')||CASE WHEN c.deleted_at IS NULL THEN '' ELSE '（已归档）' END,
+        p.series||' · 批次 #'||b.id,coalesce(q.deleted_at,b.deleted_at,p.deleted_at),
         q.quote_date,q.remark,p.cpu,c.phone FROM quotes q JOIN batches b ON b.id=q.batch_id
         JOIN products p ON p.id=b.product_id LEFT JOIN customers c ON c.id=q.customer_id""",
     "机型": """SELECT id,series,coalesce(cpu,'')||' '||coalesce(ram,'')||' '||coalesce(storage,''),
         deleted_at,'',gpu,screen,note FROM products""",
-    "批次": """SELECT b.id,p.series,coalesce(s.name,'未指定')||coalesce(' #'||s.id,''),
+    "批次": """SELECT b.id,p.series,coalesce(s.name,'未指定')||coalesce(' #'||s.id,'')||CASE WHEN s.deleted_at IS NULL THEN '' ELSE '（已归档）' END,
         coalesce(b.deleted_at,p.deleted_at),b.date,b.remark,p.cpu FROM batches b
         JOIN products p ON p.id=b.product_id LEFT JOIN suppliers s ON s.id=b.supplier_id""",
 }
@@ -118,7 +118,7 @@ def read_detail(db_path, kind, number):
             balances = counterparty_rows(conn, "customer" if customer else "supplier",
                                          include_settled=True, party_id=number)
             data["balance"] = balances[0] if balances else None
-            due = pending(conn, customer, number) if data["enabled"] and not data["deleted_at"] else {}
+            due = pending(conn, customer, number) if data["enabled"] else {}
             sql = ("""SELECT q.id,q.quote_date,p.series,q.deleted_at FROM quotes q
                 JOIN batches b ON q.batch_id=b.id JOIN products p ON p.id=b.product_id
                 WHERE q.customer_id=? ORDER BY q.quote_date DESC,q.id DESC""" if customer else
@@ -154,7 +154,7 @@ def read_detail(db_path, kind, number):
                 name, deleted = conn.execute(f"SELECT name,deleted_at FROM {party} WHERE id=?", (owner,)).fetchone()
                 links.append(Hit("供应商" if batch else "客户", owner, name, deleted=bool(deleted)))
                 if deleted:
-                    data["deleted_at"] = deleted
+                    data["party_archived_at"] = deleted
             data["due"] = pending(conn, not batch, owner).get(number, 0) if owner and data["enabled"] else 0
             if batch:
                 links.append(Hit("机型", model["id"], model["series"], deleted=bool(model["deleted_at"])))

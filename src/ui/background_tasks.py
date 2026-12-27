@@ -1,8 +1,9 @@
-"""Small Qt worker wrapper for long, read-only work.  This is not a scheduler."""
+"""Qt workers for read-only tasks and serialized database operations."""
 
 from __future__ import annotations
 
 import os
+from concurrent.futures import ThreadPoolExecutor, wait
 from contextvars import copy_context
 from src import diagnostics
 from uuid import uuid4
@@ -10,7 +11,67 @@ from pathlib import Path
 from typing import Callable
 
 from PyQt6.QtCore import QObject, QThread, QTimer, Qt, pyqtSignal, pyqtSlot
+from PyQt6.QtWidgets import QApplication, QDialog, QLabel, QProgressBar, QVBoxLayout
 
+
+class _DatabaseProgress(QDialog):
+    """No early exit while a transaction or its verification may still be running."""
+
+    def reject(self):
+        pass
+
+    def closeEvent(self, event):
+        event.ignore()
+
+
+def wait_for_database(owner, message, work, *, delay=0.20):
+    """Run one service call off the GUI thread. Never expose a half-finished result.
+
+    Work owns its SQLite connections. The caller keeps any write restriction,
+    confirmation scope and temporary workspace alive until the worker has joined.
+    """
+    # Standalone, non-GUI checks have no Qt event loop to keep responsive.
+    # Execute the exact same service call and propagate its original errors.
+    if not isinstance(QApplication.instance(), QApplication):
+        return work()
+    if getattr(owner, "_waiting_for_database", False):
+        raise RuntimeError("当前数据检查尚未完成")
+    if owner is not None:
+        owner._waiting_for_database = True
+    dialog = None
+    try:
+        # Prepare the GUI before dispatch. Failure to create a widget must never
+        # leave a restore running whose committed result the caller cannot see.
+        dialog = _DatabaseProgress(owner)
+        dialog.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
+        dialog.setWindowTitle("StockMate")
+        dialog.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, False)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel(message))
+        progress = QProgressBar()
+        progress.setRange(0, 0)
+        layout.addWidget(progress)
+        timer = QTimer(dialog)
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="stockmate-check") as pool:
+            timer.timeout.connect(lambda: dialog.accept() if future.done() else None)
+            future = pool.submit(copy_context().run, work)
+            # Avoid flashing a dialog on small data sets. Keep waiting even
+            # if the GUI event loop is asked to exit during the operation.
+            if wait([future], timeout=delay).not_done:
+                try:
+                    timer.start(40)
+                    try:
+                        dialog.exec()
+                    finally:
+                        timer.stop()
+                except RuntimeError as exc:
+                    diagnostics.handled(exc)
+            return future.result()
+    finally:
+        if dialog is not None:
+            dialog.deleteLater()
+        if owner is not None:
+            owner._waiting_for_database = False
 
 
 class _Worker(QObject):
@@ -79,7 +140,7 @@ def start_background_task(owner, key: str, work, on_success, on_failure) -> bool
 
 
 def has_background_tasks(owner) -> bool:
-    return bool(getattr(owner, "_background_tasks", {}))
+    return bool(getattr(owner, "_background_tasks", {}) or getattr(owner, "_waiting_for_database", False))
 
 
 def write_text_atomically(path, text: str) -> Path:

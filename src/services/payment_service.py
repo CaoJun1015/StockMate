@@ -6,6 +6,8 @@ from contextlib import closing
 from dataclasses import asdict, dataclass
 from datetime import date
 
+from src.services.party_service import require_active_party
+from src.services.posting_guard import adjust_supplier_balance, verify_postings
 from src.models.connection import connect, transaction
 from src.models.finance_repository import (
     account_balance_cents,
@@ -19,7 +21,6 @@ from src.models.payment_queries import read_payment_detail
 from src.models.repositories import (
     add_allocation,
     add_quote_received_amount,
-    adjust_supplier_balance,
     audit,
     get_active_entity,
     get_payment,
@@ -78,6 +79,8 @@ def _funds(conn, account, amount, customer, original=None):
     before = account_balance_cents(conn, account["id"])
     restored = original["amount_cents"] if original and original["account_id"] == account["id"] else 0
     after = before + (amount - restored if customer else restored - amount)
+    if not -2**63 <= after < 2**63:
+        raise ValidationError(f"资金账户 #{account['id']} 变动后超出整数分范围")
     return FundsImpact(account["id"], account["name"], before, after, amount,
                        original["id"] if original else None, restored)
 
@@ -133,9 +136,7 @@ class PaymentService:
             raise ValidationError("收付款金额必须为正整数分")
         LedgerPostingService.require_enabled(conn, pay_date)
         account = LedgerPostingService.require_cash_account(conn, account_id)
-        party = get_active_entity(conn, "customers" if customer else "suppliers", owner_id)
-        if not party:
-            raise NotFoundError("客户不存在或已删除" if customer else "供应商不存在或已删除")
+        party = require_active_party(conn, customer, owner_id)
         rows, remaining = _plan(conn, customer, owner_id, amount, quote_id)
         summary, = counterparty_rows(conn, "customer" if customer else "supplier",
                                      include_settled=True, party_id=owner_id)
@@ -191,6 +192,8 @@ class PaymentService:
             if old:
                 return PaymentReceipt(old["payment_id"], old["allocated_cents"],
                                       amount_cents - old["allocated_cents"])
+            if supersedes_id is not None:
+                raise ValidationError("请通过收付款更正流程关联原单")
             if account_id is None:
                 raise ValidationError("请选择收款资金账户")
             preview = self._preview(conn, True, customer_id, amount_cents, pay_date,
@@ -251,6 +254,7 @@ class PaymentService:
                 conn, "收款", "payments", payment_id, f"金额分={amount_cents}"
             )
             request.save(payment_id=payment_id, allocated_cents=amount_cents - unapplied)
+            verify_postings(conn, payments=(payment_id,))
             return PaymentReceipt(payment_id, amount_cents - unapplied, unapplied)
 
     def record_supplier_payment(
@@ -278,6 +282,8 @@ class PaymentService:
             old = request.previous
             if old:
                 return old["payment_id"]
+            if supersedes_id is not None:
+                raise ValidationError("请通过收付款更正流程关联原单")
             if account_id is None:
                 raise ValidationError("请选择付款资金账户")
             preview = self._preview(conn, False, supplier_id, amount_cents, pay_date,
@@ -340,6 +346,7 @@ class PaymentService:
                 conn, "付款", "payments", payment_id, f"金额分={amount_cents}"
             )
             request.save(payment_id=payment_id)
+            verify_postings(conn, payments=(payment_id,))
             return payment_id
 
     @staticmethod
@@ -347,6 +354,8 @@ class PaymentService:
         payment = get_payment(conn, payment_id)
         if not payment:
             raise NotFoundError("收付款记录不存在")
+        customer = payment["type"] == "receivable"
+        require_active_party(conn, customer, payment["customer_id" if customer else "supplier_id"])
         if payment["entry_kind"] != "payment":
             raise DataConflictError("冲销记录不能再次冲销")
         if payment_has_reversal(conn, payment_id):
@@ -442,6 +451,7 @@ class PaymentService:
             reason=reason,
         )
         log_operation(conn, "作废流水", "payments", payment_id, reason)
+        verify_postings(conn, payments=(payment_id, reversal_id))
         return reversal_id
 
     def void_payment(
@@ -480,7 +490,7 @@ class PaymentService:
             original = get_payment(conn, payment_id)
             if not original:
                 raise NotFoundError("收付款记录不存在")
-            account_id = account_id or original["account_id"]
+            account_id = original["account_id"] if account_id is None else account_id
             if account_id is None:
                 raise ValidationError("请选择更正后的资金账户")
             account = LedgerPostingService.require_cash_account(conn, account_id)
@@ -586,4 +596,5 @@ class PaymentService:
                 replacement_id,
                 f"原流水 {payment_id}; {reason}",
             )
+            verify_postings(conn, payments=(replacement_id,))
             return replacement_id

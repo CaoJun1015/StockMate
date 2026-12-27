@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+from src.services.posting_guard import adjust_supplier_balance
 from src.models.connection import transaction
 from src.models.repositories import (
-    adjust_supplier_balance,
     audit,
     get_active_entity,
     insert_product,

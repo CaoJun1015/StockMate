@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import json
 import math
+from contextlib import closing
+from src.models.amount_checks import verify_copied_facts
+from src.models.write_guard import check_guards, install_guards
 import sqlite3
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
 from src.diagnostics import phase
-from src.models.connection import BackupInfo, connect, create_backup
+from src.models.connection import BackupInfo, connect, create_backup, file_sha256
 from src.models.schema import BUSINESS_REQUEST_SCHEMA, CURRENT_SCHEMA_SQL, SCHEMA_VERSION
 
 
@@ -614,8 +617,12 @@ def _migration_snapshot(conn: sqlite3.Connection, *, check_rows: bool = False) -
 def _verify_database_structure(
     conn: sqlite3.Connection,
     backup: BackupInfo | None,
-) -> None:
+) -> tuple[list[str], list[dict]]:
     _verify_v6_schema(conn)
+    if not check_guards(conn):
+        raise DatabaseMigrationError("schema 10 写入保护缺失或定义已变化，已停止使用", backup)
+    if not conn.execute("SELECT 1 FROM schema_migrations WHERE version=?", (SCHEMA_VERSION,)).fetchone():
+        raise DatabaseMigrationError("当前数据库缺少对应版本的迁移记录", backup)
     if not _table_exists(conn, "payment_refund_allocations"):
         raise DatabaseMigrationError("schema v7 missing payment_refund_allocations")
     request_columns = _columns(conn, "business_requests")
@@ -646,6 +653,7 @@ def _verify_database_structure(
             f"{row['table']}#{row['rowid']}" for row in foreign_keys[:10]
         )
         raise DatabaseMigrationError(f"迁移后外键检查失败: {sample}", backup)
+    return [check], [dict(row) for row in foreign_keys]
 
 
 def _verify_database(conn: sqlite3.Connection, backup: BackupInfo | None) -> None:
@@ -653,10 +661,10 @@ def _verify_database(conn: sqlite3.Connection, backup: BackupInfo | None) -> Non
     _verify_migrated_inventory(conn)
 
 
-def verify_current_database(conn: sqlite3.Connection) -> None:
+def verify_current_database(conn: sqlite3.Connection) -> tuple[list[str], list[dict]]:
     if conn.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
         raise DatabaseMigrationError("数据库结构版本与当前程序不一致")
-    _verify_database_structure(conn, None)
+    return _verify_database_structure(conn, None)
 
 
 def _migrate_legacy_to_v2(conn: sqlite3.Connection) -> None:
@@ -791,7 +799,8 @@ def _rebuild_missing_allocations(conn: sqlite3.Connection) -> None:
 
 
 @phase("migration")
-def migrate_database(db_path: str | Path) -> BackupInfo | None:
+def migrate_database(db_path: str | Path, *, expected_original=None, validate=None,
+                     isolated=False) -> BackupInfo | None:
     path = Path(db_path)
     backup: BackupInfo | None = None
     check_supported_schema(path)
@@ -812,6 +821,7 @@ def migrate_database(db_path: str | Path) -> BackupInfo | None:
                 (SCHEMA_VERSION, f"fresh_schema_v{SCHEMA_VERSION}"),
             )
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+            install_guards(conn)
             _verify_database(conn, None)
             conn.commit()
             return None
@@ -820,9 +830,18 @@ def migrate_database(db_path: str | Path) -> BackupInfo | None:
             # Hold off writers while the backup reader and migration snapshot
             # inspect the same original rows. No schema/data changes precede them.
             conn.execute("BEGIN IMMEDIATE")
-            backup = create_backup(path, prefix="pre_migration_v1.17", retain=False)
+            if conn.execute("PRAGMA user_version").fetchone()[0] != version:
+                raise DatabaseMigrationError("等待升级期间版本已变化，请重新预检")
+            if expected_original is not None:
+                with closing(connect(expected_original, read_only=True)) as prior:
+                    verify_copied_facts(prior, conn)
+            backup = create_backup(path, prefix="pre_migration_v10", retain=False)
             if backup is None:
                 raise DatabaseMigrationError("未生成迁移前安全备份，已停止升级")
+            if file_sha256(backup.path) != backup.sha256:
+                raise DatabaseMigrationError("升级前备份摘要不一致", backup)
+            with closing(connect(backup.path, read_only=True)) as prior:
+                verify_copied_facts(prior, conn)
             before = _migration_snapshot(conn, check_rows=version < 3)
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -909,7 +928,14 @@ def migrate_database(db_path: str | Path) -> BackupInfo | None:
                     "INSERT INTO schema_migrations(version,name) VALUES (9,?)",
                     ("sn_attribution_reviews",),
                 )
+            if version < 10:
+                conn.execute("INSERT INTO schema_migrations(version,name) VALUES (10,?)",
+                             ("verified_business_writes",))
             conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+            if version == 9:
+                with closing(connect(backup.path, read_only=True)) as prior:
+                    verify_copied_facts(prior, conn, version_only_upgrade=True)
+            install_guards(conn)
             after = _migration_snapshot(conn, check_rows=version < 3)
             changed = {
                 key: (value, after.get(key))
@@ -925,8 +951,14 @@ def migrate_database(db_path: str | Path) -> BackupInfo | None:
                     f"迁移前后核心记录或金额不一致：{details}",
                     backup,
                 )
-            _verify_database(conn, backup)
+            if isolated and version >= 9:
+                _verify_database_structure(conn, backup)
+            else:
+                _verify_database(conn, backup)
+            if validate:
+                validate(conn)
             conn.commit()
+            return backup
 
         _verify_database(conn, backup)
         return backup

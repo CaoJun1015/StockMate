@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from src.services.party_service import require_active_party
+from src.services.posting_guard import adjust_supplier_balance, verify_postings
 from src.models.connection import connect, transaction
 from src.models.inventory_repository import (
     apply_inventory_delta,
@@ -28,7 +30,6 @@ from src.models.repositories import (
     add_allocation,
     add_quote_received_amount,
     adjust_customer_balance,
-    adjust_supplier_balance,
     audit,
     get_active_entity,
     log_operation,
@@ -146,6 +147,7 @@ class ReturnService:
         snapshot = get_shipment_snapshot(conn, quote_id)
         if not quote or not snapshot:
             raise NotFoundError("已出库报价或成本快照不存在")
+        require_active_party(conn, True, quote["customer_id"])
         return_totals = sales_return_totals(conn, quote_id)
         returned = return_totals["quantity"]
         if returned + quantity > snapshot["quantity"]:
@@ -178,8 +180,10 @@ class ReturnService:
         request_sns: set[str] = set()
         for item in restock_allocations:
             try:
-                allocation_id = int(item["shipment_allocation_id"])
-                item_quantity = int(item["quantity"])
+                allocation_id = item["shipment_allocation_id"]
+                item_quantity = item["quantity"]
+                if type(allocation_id) is not int or type(item_quantity) is not int:
+                    raise ValidationError("原出库分配和退货数量必须为整数")
             except (KeyError, TypeError, ValueError) as exc:
                 raise ValidationError("退货批次分配格式无效") from exc
             if allocation_id in seen or allocation_id not in by_id:
@@ -428,6 +432,7 @@ class ReturnService:
             )
             log_operation(conn, "销售退货", "sales_returns", return_id, reason)
             request.save(sales_return_id=return_id)
+            verify_postings(conn, quote_id=quote_id, sale_id=return_id)
             return return_id
 
     def return_purchase(
@@ -454,6 +459,7 @@ class ReturnService:
             batch = get_active_entity(conn, "batches", batch_id)
             if not batch or batch["supplier_id"] is None:
                 raise NotFoundError("供应商采购批次不存在")
+            require_active_party(conn, False, batch["supplier_id"])
             if quantity > batch["remaining"]:
                 raise InsufficientStockError("采购退货数量超过当前可用库存")
             amount_cents = batch["purchase_price_cents"] * quantity
@@ -468,7 +474,7 @@ class ReturnService:
             if cash_refund_cents:
                 if refund_account_id is None:
                     raise ValidationError("供应商退款必须选择资金账户")
-                LedgerPostingService.require_cash_account(conn, refund_account_id)
+                impact_for(conn, refund_account_id, cash_refund_cents)
             if not apply_inventory_delta(
                 conn, batch_id=batch_id, quantity_delta=-quantity
             ):
@@ -567,4 +573,5 @@ class ReturnService:
             )
             log_operation(conn, "采购退货", "purchase_returns", return_id, reason)
             request.save(purchase_return_id=return_id)
+            verify_postings(conn, batch_id=batch_id, purchase_id=return_id)
             return return_id

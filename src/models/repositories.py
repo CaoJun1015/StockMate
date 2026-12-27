@@ -6,6 +6,7 @@ belongs to the application services.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 import sqlite3
 from datetime import datetime
@@ -136,6 +137,42 @@ IMPORT_COLUMNS = {
         "created_at",
     ),
 }
+
+
+@contextmanager
+def import_group(conn: sqlite3.Connection, table: str, *, full: bool):
+    """Bounded inserts for leaf records. Preserve order, constraints and explicit IDs."""
+    if not full:
+        # Legacy rows can omit fields and rely on version-specific defaults.
+        yield lambda row: import_record(conn, table, row)
+        return
+    if not conn.in_transaction:
+        raise RuntimeError("批量导入必须位于隔离恢复事务内")
+    columns = ("id", *IMPORT_COLUMNS[table])
+    names = ",".join(f'"{column}"' for column in columns)
+    header = f'INSERT INTO "{table}" ({names}) VALUES '
+    group = "(" + ",".join("?" for _ in columns) + ")"
+    # Keep compatibility with Python 3.10 and SQLite's older 999-variable limit.
+    budget = 900
+    if hasattr(conn, "getlimit"):
+        budget = min(budget, conn.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER))
+    limit = budget // len(columns)
+    if limit < 1:
+        raise ValueError("数据库参数容量不足")
+    values = []
+
+    def flush():
+        if values:
+            conn.execute(header + ",".join([group] * (len(values) // len(columns))), values)
+            values.clear()
+
+    def append(row):
+        values.extend(row[column] for column in columns)
+        if len(values) == limit * len(columns):
+            flush()
+
+    yield append
+    flush()
 
 
 def import_record(
@@ -484,10 +521,14 @@ def adjust_supplier_balance(
     supplier_id: int,
     delta_cents: int,
 ) -> None:
-    conn.execute(
-        "UPDATE suppliers SET balance_cents=balance_cents+? WHERE id=?",
-        (delta_cents, supplier_id),
+    # Refuse SQLite's automatic conversion to REAL on integer overflow.
+    cursor = conn.execute(
+        "UPDATE suppliers SET balance_cents=balance_cents+? "
+        "WHERE id=? AND typeof(balance_cents+?)='integer'",
+        (delta_cents, supplier_id, delta_cents),
     )
+    if not cursor.rowcount:
+        raise OverflowError(f"供应商 #{supplier_id} 的应付余额缺失或超出整数分范围")
 
 
 def restore_missing_supplier_balance(conn: sqlite3.Connection, supplier_id: int, balance_cents: int) -> None:

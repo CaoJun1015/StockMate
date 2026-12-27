@@ -6,6 +6,9 @@ import json
 from datetime import date
 
 from contextlib import closing
+from src.services.party_service import require_active_party
+from src.services.posting_guard import adjust_supplier_balance, verify_postings
+from src.models.amount_checks import check_written_price
 from src.models.connection import connect, transaction
 from src.services.funds import impact_for, verify_funds
 from src.models.inventory_repository import (
@@ -29,7 +32,6 @@ from src.models.finance_repository import (
 from src.models.repositories import (
     add_allocation,
     add_quote_received_amount,
-    adjust_supplier_balance,
     audit,
     get_active_entity,
     insert_batch,
@@ -53,6 +55,20 @@ from src.services.party_service import SupplierService
 
 
 SQLITE_MAX_INTEGER = 2**63 - 1
+
+
+def shipment_confirmation(quote, batches, allocations):
+    """Bind a desktop confirmation to the facts shown, outside request identity."""
+    if allocations is None:
+        allocations = [dict(batch_id=quote["batch_id"], quantity=quote["quote_quantity"])]
+    selected = {a["batch_id"] for a in allocations}
+    return (
+        tuple(quote[k] for k in ("id", "customer_id", "status", "quote_price_cents",
+                                  "quote_quantity", "batch_id", "quote_date")),
+        tuple(sorted((b["id"], b["remaining"], b["purchase_price_cents"], b["sn_list"])
+                     for b in batches if b["id"] in selected)),
+        tuple((a["batch_id"], a["quantity"], a.get("sn_list", "")) for a in allocations),
+    )
 
 
 class InventoryService:
@@ -94,6 +110,7 @@ class InventoryService:
             if applied:
                 if batch_id is not None:
                     add_supplier_payment_allocation(conn, payment["id"], batch_id, applied)
+                    verify_postings(conn, payments=(payment["id"],))
                 remaining -= applied
             if remaining == 0:
                 break
@@ -134,6 +151,7 @@ class InventoryService:
             if applied:
                 add_allocation(conn, payment["id"], quote_id, applied)
                 add_quote_received_amount(conn, quote_id, applied)
+                verify_postings(conn, payments=(payment["id"],))
                 remaining -= applied
             if remaining == 0:
                 break
@@ -357,7 +375,9 @@ class InventoryService:
                 batch_id,
                 f"数量={quantity}, 单价分={purchase_price_cents}",
             )
+            check_written_price(conn, "batches", batch_id)
             request.save(batch_id=batch_id)
+            verify_postings(conn, batch_id=batch_id, payments=(payment_id,) if payment_id else ())
             return batch_id
 
     def ship_quote(
@@ -369,13 +389,14 @@ class InventoryService:
         allocations: list[dict] | None = None,
         remark: str = "",
         request_key: str | None = None,
+        expected_shipment=None,
     ) -> dict:
         with transaction(self.db_path) as conn:
             request = BusinessRequest(conn, "shipment", request_key, quote_id=quote_id,
                 shipped_date=shipped_date, allocations=allocations, sn_list=sn_list, remark=remark)
             if request.previous:
                 return {"sn_compatibility_warnings": json.loads(request.previous["warnings_json"])}
-            shipped_date = shipped_date or date.today().isoformat()
+            shipped_date = LedgerPostingService.validate_date(shipped_date or date.today().isoformat())
             LedgerPostingService.require_enabled(conn, shipped_date)
             quote = get_active_entity(conn, "quotes", quote_id)
             if not quote:
@@ -384,6 +405,7 @@ class InventoryService:
                 raise InvalidTransitionError(
                     f"当前状态“{quote['status']}”不允许出库"
                 )
+            require_active_party(conn, True, quote["customer_id"])
             quantity = quote["quote_quantity"]
             anchor_batch = get_active_entity(conn, "batches", quote["batch_id"])
             if not anchor_batch:
@@ -406,8 +428,10 @@ class InventoryService:
             anchor_product_id = int(anchor_batch["product_id"])
             for item in allocations:
                 try:
-                    batch_id = int(item["batch_id"])
-                    allocated_quantity = int(item["quantity"])
+                    batch_id = item["batch_id"]
+                    allocated_quantity = item["quantity"]
+                    if type(batch_id) is not int or not 0 < batch_id <= SQLITE_MAX_INTEGER or type(allocated_quantity) is not int:
+                        raise ValidationError("出库批次和数量必须为整数")
                 except (KeyError, TypeError, ValueError) as exc:
                     raise ValidationError("出库批次和数量格式无效") from exc
                 if batch_id in seen_batches:
@@ -454,6 +478,10 @@ class InventoryService:
                     "quantity": allocated_quantity,
                     "sn_list": serialize_sn_list(item_sns),
                 })
+            if expected_shipment is not None:
+                current = [item["batch"] for item in normalized]
+                if shipment_confirmation(quote, current, allocations) != expected_shipment:
+                    raise DataConflictError("客户、报价或批次库存已变化，请刷新原单并重新确认出库")
             if sum(item["quantity"] for item in normalized) != quantity:
                 raise ValidationError("各批次出库数量合计必须等于报价数量")
             for item in normalized:
@@ -583,6 +611,7 @@ class InventoryService:
                 f"批次={len(normalized)}, 数量={quantity}, SN={combined_sns}"
             )
             request.save(shipment_id=snapshot_id, warnings_json=json.dumps(warning_sns, ensure_ascii=False))
+            verify_postings(conn, quote_id=quote_id)
             return {"sn_compatibility_warnings": warning_sns}
 
     @staticmethod

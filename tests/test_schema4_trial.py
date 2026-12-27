@@ -12,7 +12,7 @@ from PyQt6.QtWidgets import QMessageBox
 
 from schema4_fixture import create_schema4_fixture
 
-from src.models.connection import DatabaseRestoreError, database_version_and_integrity, file_sha256
+from src.models.connection import connect, DatabaseRestoreError, database_version_and_integrity, file_sha256
 from src.models.schema import SCHEMA_VERSION
 from src.services.database_service import initialize_database, prepare_database_restore, create_trial_database
 from src.ui import startup_source
@@ -115,7 +115,7 @@ class Schema4TrialTests(unittest.TestCase):
 
     def test_confirmed_database_with_customer_keeps_its_source(self):
         self.set_up_late_legacy_file()
-        with closing(sqlite3.connect(self.target)) as conn:
+        with closing(connect(self.target)) as conn:
             conn.execute("INSERT INTO customers(name) VALUES ('模拟客户')")
             conn.commit()
         with patch.object(startup_source.QInputDialog, "getItem") as pick:
@@ -161,8 +161,11 @@ class Schema4TrialTests(unittest.TestCase):
                 self.assertEqual(trial.execute(query).fetchall(), old.execute(query).fetchall(), table)
             self.assertEqual(trial.execute("SELECT quantity_delta, unit_cost_cents FROM inventory_movements "
                                            "ORDER BY id").fetchall(), [(3, 1234), (-2, 1234), (1, 1234)])
-            trial.execute("INSERT INTO products(series) VALUES ('仅试用')")
-            trial.commit()
+            with self.assertRaisesRegex(sqlite3.OperationalError, "stockmate_writer_v10"):
+                trial.execute("INSERT INTO products(series) VALUES ('旧连接拒写')")
+            with closing(connect(self.target)) as writer, writer:
+                writer.execute("INSERT INTO products(series) VALUES ('仅试用')")
+            self.assertEqual(trial.execute("SELECT COUNT(*) FROM products").fetchone()[0], 2)
             self.assertEqual(old.execute("SELECT COUNT(*) FROM products").fetchone()[0], 1)
         self.assertEqual(database_version_and_integrity(self.target), (SCHEMA_VERSION, "ok"))
         self.assertEqual(database_version_and_integrity(self.source), (4, "ok"))
@@ -182,7 +185,12 @@ from src.main import MainWindow, _open_workspace
 app = QApplication([])
 windows = []
 def close_trial():
-    window, = [w for w in app.topLevelWidgets() if isinstance(w, MainWindow)]
+    candidates = [w for w in app.topLevelWidgets() if isinstance(w, MainWindow)]
+    if not candidates:
+        # The startup progress dialog can run the event loop before admission.
+        QTimer.singleShot(20, close_trial)
+        return
+    window, = candidates
     windows.append(window)
     assert '旧库副本试用' in window.windowTitle()
     with patch.object(window.quote_panel, 'allow_discard', return_value=False):

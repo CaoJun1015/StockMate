@@ -64,10 +64,35 @@ def verify_imported_facts(conn, payload):
                 _compare(table, expected, actual)
 
 
-def verify_copied_facts(source, target):
-    for table in FACT_COLUMNS:
-        with closing(_rows(source, table)) as expected, closing(_rows(target, table)) as actual:
-            _compare(table, expected, actual)
+def verify_copied_facts(source, target, *, version_only_upgrade=False):
+    # Rollback may involve an older schema or an already inconsistent business
+    # database. Compare its own schema and rows without requiring a clean report.
+    def schema(conn):
+        return list(map(tuple, conn.execute(
+            "SELECT type,name,sql FROM sqlite_master ORDER BY type,name")))
+    if (schema(source) != schema(target) or (not version_only_upgrade and
+            source.execute("PRAGMA user_version").fetchone()[0] !=
+            target.execute("PRAGMA user_version").fetchone()[0])):
+        raise ValueError("复制前后数据库结构不一致")
+    if version_only_upgrade:
+        sql = "SELECT * FROM schema_migrations WHERE version<10 ORDER BY version"
+        if list(map(tuple, source.execute(sql))) != list(map(tuple, target.execute(sql))):
+            raise ValueError("迁移前后的旧版本记录不一致")
+    for kind, name, _ in schema(source):
+        if kind != "table" or (version_only_upgrade and name == "schema_migrations"):
+            continue
+        table = name.replace('"', '""')
+        sql = f'SELECT * FROM "{table}" ORDER BY rowid'
+        with closing(source.execute(sql)) as expected, closing(target.execute(sql)) as actual:
+            for left, right in zip_longest(expected, actual):
+                if left is None or right is None:
+                    raise ValueError(f"{name} 复制前后记录数不一致")
+                # Positional comparison avoids quadratic name lookups. SQLite
+                # numeric equality alone would incorrectly equate 1 and 1.0.
+                for index, (a, b) in enumerate(zip(left, right, strict=True)):
+                    if type(a) is not type(b) or a != b:
+                        field = left.keys()[index]
+                        raise ValueError(f"{name}#{left[0]} 的 {field} 恢复前后不一致")
 
 
 def verify_restore_types(conn):
@@ -81,9 +106,63 @@ def verify_restore_types(conn):
                 validate_facts(table, dict(row))
 
 
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"JSON 字段重复：{key}")
+        result[key] = value
+    return result
+
+
+def evidence_json(raw, decoder):
+    # SQLite TEXT normally yields str. Preserve json.loads edge cases for
+    # historical blobs, BOM and non-text inputs.
+    if isinstance(raw, str) and not raw.startswith("\ufeff"):
+        return decoder.decode(raw)
+    return json.loads(raw, object_pairs_hook=unique_object)
+
+
+def price_discrepancies(table, cents, quantity, raw, *, decoder=None):
+    price, count = (("quote_price_cents", "quote_quantity") if table == "quotes"
+                    else ("purchase_price_cents", "quantity"))
+    try:
+        record = evidence_json(raw, decoder or json.JSONDecoder(object_pairs_hook=unique_object))
+        if not isinstance(record, dict):
+            raise ValueError("应为对象")
+    except (ValueError, TypeError) as exc:
+        return [f"无法读取定价证据：{exc}"], ()
+    expected = {price: cents, count: quantity}
+    if type(cents) is int and type(quantity) is int:
+        expected["total_cents"] = cents * quantity
+    errors = []
+    for key, actual in expected.items():
+        if key not in record:
+            continue
+        value = record[key]
+        minimum = 1 if key == count else 0
+        if type(value) is not int or not minimum <= value <= MAX_INTEGER or value != actual:
+            diff = f"，差额 {actual - value}" if type(value) is type(actual) is int else ""
+            errors.append(f"{key} 当前为 {actual}，审计记录为 {value}{diff}")
+    return errors, tuple(k for k in expected if k not in record)
+
+
+def check_written_price(conn, table, number):
+    price, count = (("quote_price_cents", "quote_quantity") if table == "quotes"
+                    else ("purchase_price_cents", "quantity"))
+    data = conn.execute(f"""
+        SELECT r.{price}, r.{count}, a.after_json FROM {table} r
+        JOIN audit_events a ON a.entity_type=? AND a.entity_id=r.id
+        WHERE r.id=? AND a.action IN ('create','update','receive') ORDER BY a.id DESC LIMIT 1
+    """, (table, number)).fetchone()
+    if not data or any(price_discrepancies(table, *data)):
+        raise ValueError(f"{table}#{number} 写入的定价证据与原单不符")
+
+
 def inspect_prices(conn):
     """Read the latest price-setting event, ignoring later status and payment events."""
-    issues, zeros = [], []
+    issues, zeros, notes = [], [], []
+    decoder = json.JSONDecoder(object_pairs_hook=unique_object)
     for table, label, price, count, actions in (
         ("quotes", "报价", "quote_price_cents", "quote_quantity", ("create", "update")),
         ("batches", "采购批次", "purchase_price_cents", "quantity", ("receive", "update")),
@@ -101,25 +180,20 @@ def inspect_prices(conn):
         for number, cents, quantity, tax, event, raw in rows:
             name = f"{label}#{number}"
             if (type(quantity) is not int or quantity <= 0 or
-                    (type(cents) is int and (cents < 0 or cents * quantity > MAX_INTEGER))):
+                    type(cents) is not int or cents < 0 or cents * quantity > MAX_INTEGER):
                 issues.append(("PRICE_RANGE", table, number, f"{name} 单价或数量异常，单价 {cents} 分，数量 {quantity}"))
             if not valid_tax_rate(tax):
                 issues.append(("TAX_RATE", table, number, f"{name} 的税率不在 0% 到 100% 之间"))
             if cents == 0:
                 zeros.append(f"{name} 单价为 0 分，数量 {quantity}")
             if event is None:
+                notes.append(f"{name} 缺少历史定价审计，原价未核实")
                 continue
-            try:
-                recorded = json.loads(raw)
-                if not isinstance(recorded, dict):
-                    raise ValueError
-            except (ValueError, TypeError):
-                issues.append(("PRICE_AUDIT", table, number, f"{name} 的审计 #{event} 无法读取"))
-                continue
-            for field, actual in ((price, cents), (count, quantity)):
-                if field in recorded and (type(recorded[field]) is not int or recorded[field] != actual):
-                    issues.append(("PRICE_AUDIT", table, number,
-                                   f"{name} 的 {field} 当前为 {actual}，审计 #{event} 记录为 {recorded[field]}"))
+            errors, missing = price_discrepancies(table, cents, quantity, raw, decoder=decoder)
+            if errors:
+                issues.append(("PRICE_AUDIT", table, number, f"{name} 的审计 #{event} " + "；".join(errors)))
+            if missing:
+                notes.append(f"{name} 审计 #{event} 未记录 {'、'.join(missing)}，仅核对已有字段")
     for number, rate in conn.execute("SELECT id,default_tax_rate FROM customers WHERE default_tax_rate IS NOT NULL"):
         if not valid_tax_rate(rate):
             issues.append(("TAX_RATE", "customers", number, f"客户#{number} 的默认税率不在 0% 到 100% 之间"))
@@ -138,4 +212,4 @@ def inspect_prices(conn):
     """):
         issues.append(("SHIPMENT_PRICE", "quotes", number,
                        f"报价#{number} 与出库快照 #{shipment} 的单价、数量或历史成本不一致"))
-    return issues, tuple(zeros)
+    return issues, tuple(zeros), notes

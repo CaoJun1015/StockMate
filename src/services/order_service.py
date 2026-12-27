@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from src.models.amount_checks import check_written_price
 from src.models.connection import transaction
 from src.utils.tax import valid_tax_rate
 from src.services.party_service import CustomerService
@@ -84,6 +85,7 @@ class OrderService:
                     "status": "待确认",
                 },
             )
+            check_written_price(conn, "quotes", quote_id)
             log_operation(conn, "新增报价", "quotes", quote_id, f"数量={quote_quantity}")
             return quote_id
 
@@ -147,9 +149,11 @@ class OrderService:
                     "customer_id": customer_id,
                     "quote_price_cents": quote_price_cents,
                     "quote_quantity": quote_quantity,
+                    "total_cents": quote_price_cents * quote_quantity,
                     "quote_date": quote_date,
                 },
             )
+            check_written_price(conn, "quotes", quote_id)
             log_operation(conn, "编辑报价", "quotes", quote_id, f"数量={quote_quantity}")
 
     def transition(self, quote_id: int, new_status: str, reason: str = "") -> None:

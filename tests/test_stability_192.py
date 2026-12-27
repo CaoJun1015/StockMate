@@ -13,7 +13,7 @@ import test_quote_tax
 from PyQt6.QtCore import Qt
 from PyQt6.QtTest import QTest
 
-from src.models.connection import DatabaseRestoreError, copy_database, create_backup
+from src.models.connection import connect, DatabaseRestoreError, copy_database, create_backup
 from src.models import repositories
 from src.models.queries import export_backup_data
 from src.services.database_service import (
@@ -173,6 +173,7 @@ class AmountSafetyTests(TestCase):
                 read_json_backup(self.path)
         del data["backup_format"], data["app_version"]
         data["version"] = "v1.19.1"
+        data["schema_version"] = 9  # prior version emitted only schema 9
         self.write(data)
         restore_database(self.path, self.target, backup_format="json")
         self.assertEqual(export_backup_data(self.target), data["data"])
@@ -240,7 +241,7 @@ class AmountSafetyTests(TestCase):
             restore_database(self.path, self.target, backup_format="json")
         self.assertFalse(self.target.exists())
         backup = create_backup(self.db)
-        with closing(sqlite3.connect(backup.path)) as conn, conn:
+        with closing(connect(backup.path)) as conn, conn:
             conn.execute("UPDATE quotes SET quote_price_cents=0")
             conn.execute("UPDATE batches SET purchase_price_cents=0")
         before = export_backup_data(backup.path)
@@ -303,7 +304,7 @@ class AmountSafetyTests(TestCase):
         def inject(source, target):
             copy_database(source, target)
             if source.name == "prepared.db" and target == self.db:
-                with closing(sqlite3.connect(target)) as conn, conn:
+                with closing(connect(target)) as conn, conn:
                     conn.execute("UPDATE quotes SET quote_price_cents=60003-quote_price_cents")
 
         with patch("src.services.database_service.copy_database", inject), self.assertRaisesRegex(

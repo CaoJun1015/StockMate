@@ -18,6 +18,7 @@ from src.models.finance_queries import (
 from src.services.exceptions import ServiceError
 from src.services.party_service import CustomerService
 from src.ui.dialogs import CustomerDialog
+from src.ui.party_restore import restore_party_dialog
 from src.ui.utils import refreshing_table
 from src.utils.money import format_yuan
 
@@ -46,11 +47,14 @@ class CustomerTab(QWidget):
         add_btn = QPushButton("+ 新增客户")
         add_btn.setObjectName("primaryBtn")
         add_btn.clicked.connect(self.on_add_customer)
-        del_btn = QPushButton("删除客户")
+        del_btn = QPushButton("归档客户")
         del_btn.setObjectName("dangerBtn")
         del_btn.clicked.connect(self.on_delete_customer)
         btn_row.addWidget(add_btn)
         btn_row.addWidget(del_btn)
+        restore = QPushButton("恢复原档案…")
+        restore.clicked.connect(lambda: restore_party_dialog(self, self.customer_service))
+        btn_row.addWidget(restore)
         btn_row.addStretch()
 
         self.customer_search = QLineEdit()
@@ -207,21 +211,21 @@ class CustomerTab(QWidget):
         payment_count = references["payments"]
         if quote_count > 0 or payment_count > 0:
             reply = QMessageBox.question(
-                self, "确认删除",
+                self, "确认归档",
                 f"客户「{name}」有 {quote_count} 条报价和 {payment_count} 条收款记录。\n\n"
-                "删除后客户将从工作列表隐藏，历史报价和账务仍会保留。\n确定继续？",
+                "归档后客户将从工作列表隐藏，历史报价和账务仍会保留。\n确定继续？",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
             )
         else:
             reply = QMessageBox.question(
-                self, "确认删除", f"确定删除客户「{name}」？",
+                self, "确认归档", f"确定归档客户「{name}」？",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
             )
         if reply == QMessageBox.StandardButton.Yes:
             try:
                 self.customer_service.delete(cid)
             except ServiceError as exc:
-                QMessageBox.warning(self, "删除失败", str(exc))
+                QMessageBox.warning(self, "归档失败", str(exc))
                 return
             self.refresh_customer_list()
-            self.main.record_tab.refresh_records()
+            self.main.refresh_after_write()

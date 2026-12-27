@@ -54,6 +54,8 @@ class LedgerPostingService:
 
     @staticmethod
     def require_cash_account(conn, account_id: int) -> dict[str, Any]:
+        if type(account_id) is not int or not 0 < account_id < 2**63:
+            raise ValidationError("资金账户 ID 必须为正整数")
         account = get_ledger_account(conn, account_id)
         if (
             not account
@@ -81,6 +83,7 @@ class LedgerPostingService:
                 or not isinstance(credit, int)
                 or debit < 0
                 or credit < 0
+                or max(debit, credit) >= 2**63
                 or (debit > 0) == (credit > 0)
             ):
                 raise ValidationError("账本分录必须使用正整数分且只能有借或贷一方")
