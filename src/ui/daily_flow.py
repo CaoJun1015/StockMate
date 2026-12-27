@@ -14,8 +14,7 @@ from src.models.daily_queries import linked_entries
 from src.models.finance_queries import get_operating_entry_detail
 from src.services.daily_service import load_range
 from src.services.payment_service import PaymentService
-from src.services.reconciliation_service import ReconciliationService
-from src.ui.background_tasks import wait_for_database
+from src.ui.repair_center import check_workspace
 from src.ui.data_center import _buttons, _fill, _history, _label, _table
 from src.ui.display_labels import event_label, format_source_label
 from src.ui.payment_flow import document_picker, money, show_receipt
@@ -407,10 +406,16 @@ class DailyFlow(QDialog):
 
     def reconcile(self):
         try:
-            report = wait_for_database(self, "正在核对账本、库存和往来…", ReconciliationService(self.path).run)
-            QMessageBox.information(self, "自动对账", report.format_text())
+            report = check_workspace(self, self.path)
         except Exception as exc:
+            self.reject()
             QMessageBox.warning(self, "对账失败", str(exc))
+            return
+        if not report.is_clean:
+            self.reject()
+            QMessageBox.warning(self, "自动对账", report.format_text())
+        else:
+            QMessageBox.information(self, "自动对账", report.format_text())
 
     def save(self):
         if not self.report or not self.report.can_summarize:

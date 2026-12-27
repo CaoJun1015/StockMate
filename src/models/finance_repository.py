@@ -601,6 +601,51 @@ def sales_return_totals(
     return {"quantity": row["quantity"], "revenue_cents": row["revenue_cents"]}
 
 
+def customer_settlement_conflict(conn, customer_id):
+    """Check every order before filtering for FIFO, including apparently settled ones.
+
+    Signed allocations must agree both with the cache and with active original
+    receipts. Reversals cancel their original, releases stay on the receipt.
+    """
+    rows = conn.execute("""
+        SELECT q.id,q.status,q.paid,q.received_amount_cents,q.quote_quantity,q.quote_price_cents,
+               s.quantity,s.revenue_cents,s.unit_sale_cents,
+               COALESCE((SELECT SUM(quantity) FROM sales_returns WHERE quote_id=q.id),0) returned,
+               COALESCE((SELECT SUM(revenue_cents) FROM sales_returns WHERE quote_id=q.id),0) refunds,
+               COALESCE(SUM(a.amount_cents),0) allocated,
+               SUM(CASE WHEN p.entry_kind='payment' AND v.id IS NULL
+                        THEN a.amount_cents ELSE 0 END) active,
+               MAX(a.id IS NOT NULL AND (p.customer_id IS NOT q.customer_id
+                   OR p.type IS NOT 'receivable' OR p.entry_kind NOT IN ('payment','reversal')
+                   OR typeof(a.amount_cents)!='integer')) invalid
+        FROM quotes q LEFT JOIN shipment_snapshots s ON s.quote_id=q.id
+        LEFT JOIN payment_allocations a ON a.quote_id=q.id
+        LEFT JOIN payments p ON p.id=a.payment_id
+        LEFT JOIN payments v ON v.reversal_of_id=p.id
+        WHERE q.customer_id=? AND q.deleted_at IS NULL
+        GROUP BY q.id
+    """, (customer_id,))
+    for row in rows:
+        received = row["received_amount_cents"]
+        if (row["invalid"] or type(received) is not int or received < 0
+                or received != row["allocated"] or received != row["active"]):
+            return row["id"]
+        if row["quantity"] is None:
+            if received or row["status"] in ("已出库", "已收款", "已全退"):
+                return row["id"]
+            continue
+        net = row["revenue_cents"] - row["refunds"]
+        paid = net > 0 and received == net
+        status = "已全退" if row["returned"] == row["quantity"] else "已收款" if paid else "已出库"
+        if (row["quantity"] != row["quote_quantity"] or row["unit_sale_cents"] != row["quote_price_cents"]
+                or row["revenue_cents"] != row["quantity"] * row["unit_sale_cents"]
+                or not 0 <= row["returned"] <= row["quantity"]
+                or row["refunds"] != row["returned"] * row["unit_sale_cents"]
+                or received > net or row["status"] != status or row["paid"] != ("是" if paid else "否")):
+            return row["id"]
+    return None
+
+
 def list_customer_allocations_for_release(
     conn: sqlite3.Connection,
     quote_id: int,

@@ -4,10 +4,11 @@ from functools import lru_cache
 from src.models.backup_contract import business_columns
 
 
-def register_writer(conn):
+def register_writer(conn, *, allowed=None):
     # Older StockMate connections do not supply this function. SQLite rejects
     # their DML at prepare time, even when the statement would affect no rows.
-    conn.create_function("stockmate_writer_v10", 0, lambda: 10)
+    # A handle opened before a review must not keep its former permission.
+    conn.create_function("stockmate_writer_v10", 0, lambda: 10 if allowed is None or allowed() else 0)
 
 
 @lru_cache(maxsize=1)

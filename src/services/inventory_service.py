@@ -7,7 +7,7 @@ from datetime import date
 
 from contextlib import closing
 from src.services.party_service import require_active_party
-from src.services.posting_guard import adjust_supplier_balance, verify_postings
+from src.services.posting_guard import adjust_supplier_balance, check_customer_settlements, verify_postings
 from src.models.amount_checks import check_written_price
 from src.models.connection import connect, transaction
 from src.services.funds import impact_for, verify_funds
@@ -124,16 +124,6 @@ class InventoryService:
         amount_cents: int,
     ) -> int:
         remaining = amount_cents
-        unresolved = list_unattributed_cash_refunds(
-            conn,
-            owner_field="customer_id",
-            owner_id=customer_id,
-            pay_type="receivable",
-        )
-        if unresolved:
-            raise DataConflictError(
-                f"客户退款来源无法确定：销售退货#{unresolved[0]['id']}"
-            )
         payments = list_active_unreversed_payments(
             conn,
             owner_field="customer_id",
@@ -406,6 +396,7 @@ class InventoryService:
                     f"当前状态“{quote['status']}”不允许出库"
                 )
             require_active_party(conn, True, quote["customer_id"])
+            check_customer_settlements(conn, quote["customer_id"])
             quantity = quote["quote_quantity"]
             anchor_batch = get_active_entity(conn, "batches", quote["batch_id"])
             if not anchor_batch:
@@ -612,6 +603,7 @@ class InventoryService:
             )
             request.save(shipment_id=snapshot_id, warnings_json=json.dumps(warning_sns, ensure_ascii=False))
             verify_postings(conn, quote_id=quote_id)
+            check_customer_settlements(conn, customer_id, after_write=True)
             return {"sn_compatibility_warnings": warning_sns}
 
     @staticmethod

@@ -5,7 +5,7 @@ from __future__ import annotations
 from contextlib import closing
 from dataclasses import dataclass
 from src import diagnostics
-from src.models.connection import connect, transaction
+from src.models.connection import connect, pause_business_writes, transaction
 from src.models.party_history import party_history, restore_party, archived_ids, unowned_sales
 from src.models.repositories import (
     audit,
@@ -89,8 +89,13 @@ def check_opening_parties(conn):
 class _PartyLifecycle:
     def _check_evidence(self, conn):
         from src.services.reconciliation_service import ReconciliationService
-        report = ReconciliationService(self.db_path).run(conn=conn)
+        try:
+            report = ReconciliationService(self.db_path).run(conn=conn, require_current=True)
+        except Exception:
+            pause_business_writes(conn, "档案变更前对账未完成，请重新检查。")
+            raise
         if not report.is_clean:
+            pause_business_writes(conn, report.issues[0].message)
             raise DataConflictError("对账异常，暂停档案变更。" + report.issues[0].message)
 
     def _require_settled(self, conn, number):

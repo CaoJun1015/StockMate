@@ -112,12 +112,13 @@ def _allocations_match(conn, number, customer, refunds):
 def quote_evidence(conn, number):
     """Require the actual linked shipment and original sale, not just a similar entry."""
     row = conn.execute("""
-        SELECT q.status,q.received_amount_cents,q.paid,q.customer_id,ss.id AS snapshot,ss.ledger_entry_id,
+        SELECT q.status,q.received_amount_cents,q.paid,q.customer_id,c.name,ss.id AS snapshot,ss.ledger_entry_id,
                ss.quantity,ss.revenue_cents,
                COALESCE((SELECT SUM(quantity) FROM sales_returns WHERE quote_id=q.id),0) AS returned,
                COALESCE((SELECT SUM(revenue_cents) FROM sales_returns WHERE quote_id=q.id),0) AS refunds,
                COALESCE((SELECT SUM(amount_cents) FROM payment_allocations WHERE quote_id=q.id),0) AS allocated
         FROM quotes q JOIN shipment_snapshots ss ON ss.quote_id=q.id
+        JOIN customers c ON c.id=q.customer_id
         JOIN ledger_entries e ON e.id=ss.ledger_entry_id
         WHERE q.id=? AND q.deleted_at IS NULL AND q.status IN ('已报价','待确认','已出库','已收款','已全退')
           AND e.source_type='quote' AND e.source_id=CAST(q.id AS TEXT)

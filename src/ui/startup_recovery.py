@@ -94,7 +94,32 @@ def restore_backup_interactively(parent, file_path, db_path, *, backup_format="s
     return True
 
 
-def review_and_repair(parent, plan, *, quick_supplier=False):
+def _single_receipt_change(plan):
+    if len(plan.repairable) == 1:
+        item = plan.repairable[0]
+        if (item.entity_type == "quotes" and type(item.before["received_amount_cents"]) is int
+                and item.before["received_amount_cents"] != item.after["received_amount_cents"]):
+            return item
+    return None
+
+
+def _confirm_receipt(parent, item):
+    delta = item.after["received_amount_cents"] - item.before["received_amount_cents"]
+    box = QMessageBox(parent)
+    box.setWindowTitle("确认重算已收金额")
+    box.setTextFormat(Qt.TextFormat.PlainText)
+    box.setText(f"{item.summary()}\n显示已收将{'增加' if delta > 0 else '减少'} "
+                f"{format_yuan(abs(delta), decimals=2)}。\n\n核对依据：{item.evidence}。\n\n"
+                "请与收款原单核对。确认后将先验证安全备份，只重算这笔报价的已收与结清状态，"
+                "不会收款或退款。全部复核通过才保存，随后需重新启动。")
+    confirm = box.addButton("备份并重算", QMessageBox.ButtonRole.AcceptRole)
+    cancel = box.addButton("暂不处理", QMessageBox.ButtonRole.RejectRole)
+    box.setDefaultButton(cancel)
+    box.exec()
+    return box.clickedButton() == confirm
+
+
+def review_and_repair(parent, plan, *, quick_supplier=False, quick_quote=False):
     """The main window and restricted startup use the same guarded commit."""
     if has_background_tasks(parent):
         QMessageBox.information(parent, "任务进行中", "请等待当前任务完成后再修复。")
@@ -104,13 +129,18 @@ def review_and_repair(parent, plan, *, quick_supplier=False):
             balances = {item.entity_id: item.after["balance_cents"] for item in plan.repairable}
             if not confirm_supplier_balance_repair(parent, balances):
                 return False
+        elif quick_quote and (item := _single_receipt_change(plan)):
+            if not _confirm_receipt(parent, item):
+                return False
         else:
             dialog = RepairCenter(parent, parent.db_path, plan)
             dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
             if dialog.exec() != QDialog.DialogCode.Accepted:
                 return False
             plan = dialog.plan
-        result = HistoricalRepairService(parent.db_path).apply(plan, reason="用户确认自助修复")
+        service = HistoricalRepairService(parent.db_path)
+        result = wait_for_database(parent, "正在验证备份、重算并复核全部账目…",
+                                   lambda: service.apply(plan, reason="用户确认自助修复"))
     except Exception as exc:
         backup = getattr(exc, "safety_backup", None)
         details = str(exc) + (f"\n安全备份 {backup.path}" if backup else "\n无已验证的安全备份")
@@ -319,7 +349,8 @@ class StartupRecoveryWindow(QDialog):
                 self.review_button.hide()
                 return
             try:
-                self.plan = HistoricalRepairService(self.db_path).audit()
+                self.plan = wait_for_database(self, "正在隔离试算可修复的项目…",
+                                               HistoricalRepairService(self.db_path).audit)
             except Exception as exc:
                 diagnostics.handled(exc)
                 self.summary.appendPlainText(f"未能完成隔离试算：{exc}")
@@ -335,7 +366,9 @@ class StartupRecoveryWindow(QDialog):
                 lines = [f"隔离试算通过，将在修复前创建安全备份。当前库：{self.db_path}"]
                 lines.extend(item.summary() for item in changes)
                 self.summary.setPlainText("\n".join(lines))
-                self.repair_button.setVisible(self.quick_supplier)
+                quick_quote = _single_receipt_change(self.plan)
+                self.repair_button.setText("核对并重算已收…" if quick_quote else "备份并修复…")
+                self.repair_button.setVisible(bool(self.quick_supplier or quick_quote))
                 self.review_button.setText("核对与修复记录…" if self.quick_supplier else "查看依据并修复…")
             else:
                 self.review_button.setText("核对与修复记录…")
@@ -375,7 +408,8 @@ class StartupRecoveryWindow(QDialog):
             offer_restart(self, "请重启后从原库重新试算，隔离副本不会切换为业务库。")
             self.accept()
             return
-        assessment = inspect_database_startup(self.db_path, allow_upgrade=False)
+        assessment = wait_for_database(self, "正在重新检查数据…",
+            lambda: inspect_database_startup(self.db_path, allow_upgrade=False))
         if assessment.mode is StartupMode.NORMAL:
             offer_restart(self, "对账通过。")
             self.accept()
@@ -387,8 +421,8 @@ class StartupRecoveryWindow(QDialog):
             self.accept()
 
     def _repair(self):
-        if self.plan and self.plan.repairable and self.quick_supplier:
-            if review_and_repair(self, self.plan, quick_supplier=True):
+        if self.plan and self.plan.repairable:
+            if review_and_repair(self, self.plan, quick_supplier=self.quick_supplier, quick_quote=True):
                 self.accept()
 
     def _restore(self):

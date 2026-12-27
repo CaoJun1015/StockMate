@@ -1,5 +1,5 @@
 """Contextual shortcuts that always return to the existing service-backed forms."""
-from PyQt6.QtCore import QSignalBlocker
+from PyQt6.QtCore import QSignalBlocker, Qt
 from PyQt6.QtWidgets import QApplication, QInputDialog, QMessageBox
 from src import diagnostics
 from src.models.queries import list_products

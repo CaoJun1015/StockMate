@@ -7,9 +7,31 @@ from PyQt6.QtWidgets import (
     QPushButton, QTabWidget, QVBoxLayout, QWidget,
 )
 
+from src.models.connection import pause_business_writes, restrict_database_writes
 from src.models.repair_repository import repair_history
 from src.services.historical_repair_service import HistoricalRepairService, LABELS, display_values
+from src.services.reconciliation_service import ReconciliationService
+from src.ui.background_tasks import wait_for_database
 from src.ui.data_center import _fill, _label, _table
+
+
+def check_workspace(parent, path, *, repair_service=None):
+    """Protect the current shop until the GUI has classified the worker's result."""
+    with restrict_database_writes(path):
+        try:
+            if repair_service is None:
+                checker = ReconciliationService(path)
+                result = report = wait_for_database(parent, "正在核对账本、库存和往来…",
+                    lambda: checker.run(require_current=True))
+            else:
+                result = wait_for_database(parent, "正在核对原始记录并隔离试算…", repair_service.audit)
+                report = result.report
+        except Exception:
+            pause_business_writes(path, "对账未完成，请重新检查。")
+            raise
+        if not report.is_clean:
+            pause_business_writes(path, report.issues[0].message)
+        return result
 
 
 def _prior_values(kind, raw):
@@ -102,7 +124,7 @@ class RepairCenter(QDialog):
         self.submit.setEnabled(False)
         self.export_button.setEnabled(False)
         try:
-            self._display(self.service.audit())
+            self._display(check_workspace(self, self.service.db_path, repair_service=self.service))
         except Exception as exc:
             self.title.setText("复查未完成，原预览失效")
             self.changes.hide()

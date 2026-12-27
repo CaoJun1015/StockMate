@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from src.services.party_service import require_active_party
-from src.services.posting_guard import adjust_supplier_balance, verify_postings
+from src.services.posting_guard import adjust_supplier_balance, check_customer_settlements, verify_postings
 from src.models.connection import connect, transaction
 from src.models.inventory_repository import (
     apply_inventory_delta,
@@ -148,6 +148,7 @@ class ReturnService:
         if not quote or not snapshot:
             raise NotFoundError("已出库报价或成本快照不存在")
         require_active_party(conn, True, quote["customer_id"])
+        check_customer_settlements(conn, quote["customer_id"])
         return_totals = sales_return_totals(conn, quote_id)
         returned = return_totals["quantity"]
         if returned + quantity > snapshot["quantity"]:
@@ -249,6 +250,7 @@ class ReturnService:
         """Read-only counterpart of :meth:`return_sale` using its exact calculation."""
         conn = connect(self.db_path, read_only=True)
         try:
+            conn.execute("BEGIN")
             return self._prepare_sale_return(conn, quote_id, **kwargs)
         finally:
             conn.close()
@@ -433,6 +435,7 @@ class ReturnService:
             log_operation(conn, "销售退货", "sales_returns", return_id, reason)
             request.save(sales_return_id=return_id)
             verify_postings(conn, quote_id=quote_id, sale_id=return_id)
+            check_customer_settlements(conn, customer_id, after_write=True)
             return return_id
 
     def return_purchase(

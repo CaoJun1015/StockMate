@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass
 from datetime import date
 
 from src.services.party_service import require_active_party
-from src.services.posting_guard import adjust_supplier_balance, verify_postings
+from src.services.posting_guard import adjust_supplier_balance, check_customer_settlements, verify_postings
 from src.models.connection import connect, transaction
 from src.models.finance_repository import (
     account_balance_cents,
@@ -137,9 +137,11 @@ class PaymentService:
         LedgerPostingService.require_enabled(conn, pay_date)
         account = LedgerPostingService.require_cash_account(conn, account_id)
         party = require_active_party(conn, customer, owner_id)
+        if customer:
+            summary = check_customer_settlements(conn, owner_id)
+        else:
+            summary, = counterparty_rows(conn, "supplier", include_settled=True, party_id=owner_id)
         rows, remaining = _plan(conn, customer, owner_id, amount, quote_id)
-        summary, = counterparty_rows(conn, "customer" if customer else "supplier",
-                                     include_settled=True, party_id=owner_id)
         return PaymentPreview(customer, owner_id, party["name"], summary["balance_cents"],
                               pay_date, remark, _funds(conn, account, amount, customer), rows, remaining,
                               quote_id, summary["open_cents"], summary["advance_cents"])
@@ -255,6 +257,7 @@ class PaymentService:
             )
             request.save(payment_id=payment_id, allocated_cents=amount_cents - unapplied)
             verify_postings(conn, payments=(payment_id,))
+            check_customer_settlements(conn, customer_id, after_write=True)
             return PaymentReceipt(payment_id, amount_cents - unapplied, unapplied)
 
     def record_supplier_payment(
@@ -372,6 +375,8 @@ class PaymentService:
                 f"收付款#{payment_id} 已用于现金退款 {total} 分，不能作废或更正。"
                 f"请核对{dependencies}。"
             )
+        if customer:
+            check_customer_settlements(conn, payment["customer_id"])
         return payment
 
     def _void_in_transaction(self, conn, payment_id: int, reason: str, reversal_date: str) -> int:
@@ -452,6 +457,8 @@ class PaymentService:
         )
         log_operation(conn, "作废流水", "payments", payment_id, reason)
         verify_postings(conn, payments=(payment_id, reversal_id))
+        if payment["type"] == "receivable":
+            check_customer_settlements(conn, payment["customer_id"], after_write=True)
         return reversal_id
 
     def void_payment(
@@ -597,4 +604,6 @@ class PaymentService:
                 f"原流水 {payment_id}; {reason}",
             )
             verify_postings(conn, payments=(replacement_id,))
+            if customer:
+                check_customer_settlements(conn, owner_id, after_write=True)
             return replacement_id

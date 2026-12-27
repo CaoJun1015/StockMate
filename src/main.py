@@ -7,19 +7,20 @@ import os
 import re
 import json
 import traceback
+from contextlib import ExitStack
 from datetime import datetime, timedelta
 from pathlib import Path
 from src.ui.document_submission import guarded_action
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QSplitter, QTabWidget, QTableWidget, QTableWidgetItem,
+    QSplitter, QStackedWidget, QTabWidget, QTableWidget, QTableWidgetItem,
     QPushButton, QLineEdit, QLabel, QComboBox, QTextEdit,
     QMessageBox, QFileDialog, QDialog,
     QDateEdit, QDialogButtonBox,
     QFrame, QHeaderView, QAbstractItemView, QCheckBox, QGroupBox,
     QGridLayout, QMenu, QMenuBar, QStatusBar,
 )
-from PyQt6.QtCore import Qt, QDate, QEvent
+from PyQt6.QtCore import Qt, QDate, QEvent, pyqtSignal
 from PyQt6.QtGui import QAction, QClipboard, QColor
 
 # 确保能找到 src 包
@@ -32,8 +33,10 @@ from src import diagnostics
 from src.instance_lock import acquire, InstanceBusy
 from src.ui.startup_source import select_source, select_trial_backup
 from src.ui.startup_recovery import (
-    StartupRecoveryWindow, confirm_supplier_balance_repair, restore_backup_interactively, review_and_repair,
+    StartupRecoveryWindow, confirm_supplier_balance_repair, offer_restart, restore_backup_interactively,
+    review_and_repair,
 )
+from src.ui.repair_center import check_workspace
 from src.ui.diagnostic_dialog import error_dialog, export_dialog, viewer
 from src.ui.data_center import DataCenter
 from src.ui.style import APP_STYLE
@@ -58,9 +61,9 @@ from src.models.connection import (
     get_data_dir,
     get_database_path,
     restrict_database_writes,
+    watch_business_database,
 )
 from src.models.schema import SCHEMA_VERSION
-from src.services.reconciliation_service import ReconciliationService
 from src.services.historical_repair_service import HistoricalRepairService
 from src.version import APP_DISPLAY_NAME, APP_VERSION
 from src.utils.excel_export import export_quotes_to_excel
@@ -74,10 +77,14 @@ from src.utils.remote_diagnose import search_diagnose, get_diagnose_tree, get_al
 # 主窗口
 # ============================================================
 class MainWindow(QMainWindow):
+    review_required = pyqtSignal(str)
+
     def __init__(self, *, startup_message=None, regular_backup=None):
         super().__init__()
         self.setWindowTitle(APP_DISPLAY_NAME)
         self.setMinimumSize(1100, 700)
+        self.paused = False
+        self.data_state = "数据正常"
 
         # 初始化数据库（含自动备份 + 完整性检查）
         self.db_path = get_database_path().resolve()
@@ -90,8 +97,10 @@ class MainWindow(QMainWindow):
         self.backup_status = startup_message
 
         # 中心控件
+        self.business_pages = QStackedWidget()
+        self.setCentralWidget(self.business_pages)
         central = QWidget()
-        self.setCentralWidget(central)
+        self.business_pages.addWidget(central)
         main_layout = QVBoxLayout(central)
         main_layout.setContentsMargins(12, 12, 12, 12)
 
@@ -253,6 +262,69 @@ class MainWindow(QMainWindow):
         from src.ui.controls import setup_tables, Keys
         setup_tables(self)
         self.keys = Keys(self)
+        self.review_required.connect(self._show_readonly)
+        session = ExitStack()
+        self.destroyed.connect(lambda: session.close())
+        session.enter_context(watch_business_database(self.db_path, self.review_required.emit))
+
+    def _show_readonly(self, reason):
+        """Keep the business form intact but hide unverified balances and reports."""
+        if self.paused:
+            return
+        self.paused = True
+        self.data_state = "账目待核对"
+        self.business_pages.widget(0).setEnabled(False)
+        QApplication.instance().removeEventFilter(self.keys)
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(64, 32, 64, 32)
+        layout.setSpacing(15)
+        layout.addStretch()
+        title = QLabel("已暂停写入，请先核对数据")
+        title.setStyleSheet("font-size:20px;font-weight:bold;color:#92400e")
+        detail = QLabel(reason)
+        detail.setTextFormat(Qt.TextFormat.PlainText)
+        detail.setWordWrap(True)
+        detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        for label in (title, detail, QLabel("全店已转为只读，余额和汇总暂停展示。复核通过并重启后可继续营业。")):
+            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            layout.addWidget(label)
+        actions = QHBoxLayout()
+        actions.addStretch()
+        for label, action, style in (("查看历史与重新检查…", self._open_readonly, "ghostBtn"),
+                                     ("核对修复依据…", self.on_repair_historical_anomalies, "primaryBtn")):
+            button = QPushButton(label)
+            button.setObjectName(style)
+            button.clicked.connect(action)
+            actions.addWidget(button)
+        actions.addStretch()
+        layout.addLayout(actions)
+        layout.addStretch()
+        self.business_pages.addWidget(page)
+        self.business_pages.setCurrentWidget(page)
+        self.status_label.setText("只读保护中，未核实的记录请勿重复录入。")
+        self._update_data_button()
+
+    def _open_readonly(self):
+        try:
+            assessment = wait_for_database(self, "正在复核数据…",
+                lambda: inspect_database_startup(self.db_path, allow_upgrade=False))
+        except Exception as exc:
+            QMessageBox.warning(self, "复核未完成", str(exc))
+            return
+        if assessment.mode is StartupMode.NORMAL:
+            offer_restart(self, "复核已通过。")
+        else:
+            dialog = StartupRecoveryWindow(assessment, self)
+            dialog.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
+            try:
+                if not dialog.exec():
+                    return
+                self.restart_requested = getattr(dialog, "restart_requested", False)
+            finally:
+                dialog.deleteLater()
+        self.setEnabled(False)
+        QApplication.instance().quit()
 
     def dispatch_business(self, dialog, hit, label):
         from src.ui.workflow import dispatch
@@ -336,12 +408,20 @@ class MainWindow(QMainWindow):
 
     def _update_data_button(self):
         error = self.regular_backup.error
+        if self.paused:
+            self.data_button.setText("只读 · 查看历史与核对数据" + ("  |  备份失败" if error else ""))
+            self.data_button.setStyleSheet("font-weight:bold;color:#a33a12")
+            self.data_button.setToolTip(error or str(self.db_path))
+            return
         state = "备份失败" if error else getattr(self, "data_state", "数据正常")
         self.data_button.setText(state + "  |  数据管理中心")
         self.data_button.setToolTip(error or str(self.db_path))
         self.data_button.setStyleSheet("font-weight:bold;color:#a33a12" if error else "")
 
     def on_data_center(self):
+        if self.paused:
+            self._open_readonly()
+            return
         dialog = DataCenter(self, self.db_path, status=self.regular_backup)
         if not dialog.exec():
             return
@@ -351,19 +431,20 @@ class MainWindow(QMainWindow):
             path = dialog.restore_path
             self._restore_backup(path, "json" if path.suffix.lower() == ".json" else "sqlite")
 
+    def _reconciliation_report(self):
+        report = check_workspace(self, self.db_path)
+        if not self.paused:
+            self.data_state = "数据正常"
+            self._update_data_button()
+            self.status_label.setText("自动对账通过")
+        return report
+
     def on_reconcile_database(self):
         try:
-            report = wait_for_database(self, "正在核对账本、库存和往来…", ReconciliationService().run)
+            report = self._reconciliation_report()
         except Exception as exc:
-            self.data_state = "对账未完成"
-            self._update_data_button()
             QMessageBox.critical(self, "对账失败", f"无法完成自动对账：\n{exc}")
             return
-        self.data_state = "数据正常" if report.is_clean else "账目待核对"
-        self._update_data_button()
-        self.status_label.setText(
-            "自动对账通过" if report.is_clean else f"自动对账发现 {len(report.issues)} 个问题"
-        )
         if report.is_clean:
             QMessageBox.information(self, "自动对账", report.format_text())
         else:
@@ -372,7 +453,7 @@ class MainWindow(QMainWindow):
     @guarded_action
     def on_export_reconciliation_report(self):
         try:
-            report = wait_for_database(self, "正在核对账本、库存和往来…", ReconciliationService().run)
+            report = self._reconciliation_report()
         except Exception as exc:
             QMessageBox.critical(self, "导出失败", f"无法生成自动对账报告：\n{exc}")
             return
@@ -395,7 +476,7 @@ class MainWindow(QMainWindow):
         QMessageBox.information(self, "导出成功", f"对账报告已保存：\n{output_path}")
 
     def _historical_repair_plan(self):
-        return HistoricalRepairService(self.db_path).audit()
+        return check_workspace(self, self.db_path, repair_service=HistoricalRepairService(self.db_path))
 
     @guarded_action
     def on_export_historical_anomalies(self):
@@ -425,10 +506,8 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.critical(self, "核对失败", str(exc))
             return
-        self.data_state = "数据正常" if plan.report.is_clean else "账目待核对"
-        self._update_data_button()
         with restrict_database_writes(self.db_path):
-            if review_and_repair(self, plan):
+            if review_and_repair(self, plan, quick_quote=True):
                 self.setEnabled(False)
                 QApplication.instance().quit()
 

@@ -5,6 +5,7 @@ from functools import wraps
 from PyQt6.QtWidgets import QMessageBox, QPushButton
 
 from src import diagnostics
+from src.models.connection import DatabaseWriteBlocked
 from src.services.exceptions import ServiceError
 
 
@@ -19,6 +20,9 @@ def submit_document(parent, write, *args, check_history=False, **kwargs):
             return write(*args, **kwargs)
         except ServiceError:
             raise
+        except DatabaseWriteBlocked as exc:
+            # The write gate declined this attempt before commit. Do not retry it.
+            raise ServiceError(str(exc)) from exc
         except Exception as exc:
             diagnostics.handled(exc)
             code = getattr(exc, "sqlite_errorcode", 0) & 255

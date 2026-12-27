@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import RLock
 from typing import Iterator
 
 from src.diagnostics import transaction_event
@@ -55,11 +56,52 @@ class DatabaseWriteBlocked(PermissionError):
 
 _restricted_databases: Counter[Path] = Counter()
 _failed_restores: set[Path] = set()
+_write_lock = RLock()
+_write_epochs: Counter[Path] = Counter()
+_workspaces: dict[Path, set] = {}
+_paused: dict[Path, str] = {}
+
+
+@contextmanager
+def watch_business_database(db_path, on_pause):
+    """Keep a detected discrepancy latched for the lifetime of the desktop session."""
+    path = Path(db_path).resolve()
+    with _write_lock:
+        _workspaces.setdefault(path, set()).add(on_pause)
+        reason = _paused.get(path)
+    try:
+        if reason:
+            on_pause(reason)
+        yield
+    finally:
+        with _write_lock:
+            _workspaces[path].remove(on_pause)
+            if not _workspaces[path]:
+                del _workspaces[path]
+                _paused.pop(path, None)
+
+
+def pause_business_writes(db_path, reason):
+    """A trial, an unrelated file or a standalone check cannot lock the active shop."""
+    if isinstance(db_path, sqlite3.Connection):
+        db_path = db_path.execute("PRAGMA database_list").fetchone()[2]
+        if not db_path:  # in-memory preview
+            return
+    path = Path(db_path or get_database_path()).resolve()
+    with _write_lock:
+        if path not in _workspaces or path in _paused:
+            return
+        _paused[path] = reason
+        _write_epochs[path] += 1
+        listeners = tuple(_workspaces[path])
+    for notify in listeners:
+        notify(reason)
 
 
 def stop_after_failed_restore(path: Path) -> None:
     # A double failure is fatal for this process, including maintenance retries.
-    _failed_restores.add(path.resolve())
+    with _write_lock:
+        _failed_restores.add(path.resolve())
 
 _maintenance_target: ContextVar[Path | None] = ContextVar("maintenance_target", default=None)
 
@@ -67,13 +109,16 @@ _maintenance_target: ContextVar[Path | None] = ContextVar("maintenance_target", 
 @contextmanager
 def restrict_database_writes(db_path):
     path = Path(db_path).resolve()
-    _restricted_databases[path] += 1
+    with _write_lock:
+        _write_epochs[path] += 1
+        _restricted_databases[path] += 1
     try:
         yield
     finally:
-        _restricted_databases[path] -= 1
-        if not _restricted_databases[path]:
-            del _restricted_databases[path]
+        with _write_lock:
+            _restricted_databases[path] -= 1
+            if not _restricted_databases[path]:
+                del _restricted_databases[path]
 
 
 @contextmanager
@@ -86,21 +131,33 @@ def _allow_database_maintenance(db_path):
         _maintenance_target.reset(token)
 
 
-def _require_database_write(path: Path) -> None:
-    target = path.resolve()
-    if target in _failed_restores:
-        raise DatabaseWriteBlocked("恢复与回滚均失败，已停止该库写入，请保留现场并退出")
-    if _restricted_databases[target] and _maintenance_target.get() != target:
-        raise DatabaseWriteBlocked("当前业务库处于只读保护，业务写入已暂停")
+def _require_database_write(target: Path, epoch=None) -> int:
+    with _write_lock:
+        if target in _failed_restores:
+            raise DatabaseWriteBlocked("恢复与回滚均失败，已停止该库写入，请保留现场并退出")
+        current = _write_epochs[target]
+        if epoch is not None and epoch != current:
+            raise DatabaseWriteBlocked("核对或维护期间写入已暂停，本次未保存。请重新核实原单。")
+        if (_restricted_databases[target] or target in _paused) and _maintenance_target.get() != target:
+            raise DatabaseWriteBlocked("当前业务库处于只读保护，本次未保存。请先核对数据并重新启动。")
+        return current
 
 
 def connect(db_path: str | os.PathLike[str] | None = None, *, read_only: bool = False) -> sqlite3.Connection:
     path = Path(db_path or get_database_path())
     if not read_only:
-        _require_database_write(path)
+        path = path.resolve()
+        epoch = _require_database_write(path)
+        maintenance = _maintenance_target.get() == path
+
+        def allowed():
+            with _write_lock:
+                return (path not in _failed_restores and epoch == _write_epochs[path]
+                        and (not maintenance or _maintenance_target.get() == path))
+
         path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(path)
-        register_writer(conn)
+        register_writer(conn, allowed=allowed)
     else:
         conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
@@ -131,13 +188,19 @@ def transaction(
     *,
     immediate: bool = True,
 ) -> Iterator[sqlite3.Connection]:
-    conn = connect(db_path)
+    target = Path(db_path or get_database_path()).resolve()
+    epoch = _require_database_write(target)
+    conn = connect(target)
     try:
         conn.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
         transaction_event("started")
         try:
+            _require_database_write(target, epoch)
             yield conn
-            conn.commit()
+            # Serialize the final decision with review/maintenance admission.
+            with _write_lock:
+                _require_database_write(target, epoch)
+                conn.commit()
         except BaseException:
             active = conn.in_transaction
             try:
@@ -263,7 +326,7 @@ def database_version_and_integrity(path: Path) -> tuple[int, str]:
 
 
 def copy_database(source_path: Path, destination_path: Path) -> None:
-    _require_database_write(destination_path)
+    _require_database_write(destination_path.resolve())
     source = connect(source_path, read_only=True)
     destination = sqlite3.connect(destination_path)
     try:

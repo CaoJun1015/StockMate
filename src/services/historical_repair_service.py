@@ -148,7 +148,8 @@ def _derive(conn, report):
                 changes.append(CacheChange(kind, number, before, after,
                     f"出库快照 #{row['snapshot']}、凭证 #{row['ledger_entry_id']}，"
                     f"出库 {row['quantity']} 台，已退 {row['returned']} 台，净应收 {format_yuan(net, decimals=2)}，"
-                    f"同客户分配 {format_yuan(amount, decimals=2)}"))
+                    f"同客户分配 {format_yuan(amount, decimals=2)}",
+                    f"客户 #{row['customer_id']} {row['name']}"))
     return tuple(changes)
 
 
@@ -159,8 +160,7 @@ class HistoricalRepairService:
     def audit(self) -> HistoricalRepairPlan:
         with closing(connect(self.db_path, read_only=True)) as conn:
             conn.execute("BEGIN")
-            verify_current_database(conn)
-            report = ReconciliationService(self.db_path).run(conn=conn)
+            report = ReconciliationService(self.db_path).run(conn=conn, require_current=True)
             if report.is_clean:
                 return HistoricalRepairPlan(report)
             changes = _derive(conn, report)
@@ -237,11 +237,11 @@ class HistoricalRepairService:
                 if snapshot_digest(saved) != plan.digest:
                     raise DataConflictError("预览后数据已变化，请重新检查")
             with _allow_database_maintenance(self.db_path), transaction(self.db_path) as conn:
-                verify_current_database(conn)
+                checker = ReconciliationService(self.db_path)
+                current = checker.run(conn=conn, require_current=True)
                 if snapshot_digest(conn) != plan.digest:
                     raise DataConflictError("备份后数据已变化，请重新检查")
-                checker = ReconciliationService(self.db_path)
-                changes = _derive(conn, checker.run(conn=conn))
+                changes = _derive(conn, current)
                 if not changes or changes != plan.repairable:
                     raise DataConflictError("修复依据或项目已变化，请重新核对")
                 for item in changes:
