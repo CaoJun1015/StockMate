@@ -7,7 +7,9 @@ from datetime import date
 
 from contextlib import closing
 from src.services.party_service import require_active_party
-from src.services.posting_guard import adjust_supplier_balance, check_customer_settlements, verify_postings
+from src.services.posting_guard import (
+    adjust_supplier_balance, check_customer_settlements, check_supplier_settlements, verify_postings,
+)
 from src.models.amount_checks import check_written_price
 from src.models.connection import connect, transaction
 from src.services.funds import impact_for, verify_funds
@@ -25,7 +27,6 @@ from src.models.finance_repository import (
     get_finance_enabled_at,
     insert_shipment_snapshot,
     list_active_unreversed_payments,
-    list_unattributed_cash_refunds,
     payment_refunded_cents,
     supplier_payment_allocated_cents,
 )
@@ -83,16 +84,6 @@ class InventoryService:
         amount_cents: int,
     ) -> int:
         remaining = amount_cents
-        unresolved = list_unattributed_cash_refunds(
-            conn,
-            owner_field="supplier_id",
-            owner_id=supplier_id,
-            pay_type="payable",
-        )
-        if unresolved:
-            raise DataConflictError(
-                f"供应商退款来源无法确定：采购退货#{unresolved[0]['id']}"
-            )
         payments = list_active_unreversed_payments(
             conn,
             owner_field="supplier_id",
@@ -156,6 +147,9 @@ class InventoryService:
                 supplier_id = SupplierService.resolve_for_receipt(
                     conn, supplier_name, supplier_id, selected_supplier_name, preview=True)
             total = purchase_price_cents * quantity
+            if supplier_id:
+                require_active_party(conn, False, supplier_id)
+                check_supplier_settlements(conn, supplier_id)
             applied = self._apply_supplier_advances(conn, supplier_id, None, total) if supplier_id else 0
             return impact_for(conn, account_id, applied - total)
 
@@ -215,6 +209,8 @@ class InventoryService:
                 raise ValidationError("赊购必须选择或输入供应商")
             if supplier_id is not None and not get_active_entity(conn, "suppliers", supplier_id):
                 raise NotFoundError("供应商不存在或已删除")
+            if supplier_id is not None:
+                check_supplier_settlements(conn, supplier_id)
 
             from src.utils.shipment_flow import parse_sn_input
             tokens = parse_sn_input(sn_list, deduplicate=False)
@@ -368,6 +364,8 @@ class InventoryService:
             check_written_price(conn, "batches", batch_id)
             request.save(batch_id=batch_id)
             verify_postings(conn, batch_id=batch_id, payments=(payment_id,) if payment_id else ())
+            if supplier_id is not None:
+                check_supplier_settlements(conn, supplier_id, after_write=True)
             return batch_id
 
     def ship_quote(

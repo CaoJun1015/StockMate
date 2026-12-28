@@ -601,6 +601,60 @@ def sales_return_totals(
     return {"quantity": row["quantity"], "revenue_cents": row["revenue_cents"]}
 
 
+def payment_source_conflict(conn, customer, party_id):
+    """A spare advance on one payment cannot cover an overdrawn original."""
+    if customer:
+        owner, direction = "customer_id", "receivable"
+        allocations, target, key = "payment_allocations", "quotes", "quote_id"
+    else:
+        owner, direction = "supplier_id", "payable"
+        allocations, target, key = "supplier_payment_allocations", "batches", "batch_id"
+    rows = conn.execute(f"""
+        SELECT p.id,p.amount_cents,
+               COALESCE((SELECT SUM(f.amount_cents) FROM payment_refund_allocations f
+                         WHERE f.payment_id=p.id),0) refunded,
+               COALESCE(SUM(a.amount_cents),0) allocated,
+               MAX(a.id IS NOT NULL AND (t.{owner} IS NOT p.{owner}
+                   OR typeof(a.amount_cents)!='integer')) invalid
+        FROM payments p LEFT JOIN {allocations} a ON a.payment_id=p.id
+        LEFT JOIN {target} t ON t.id=a.{key}
+        WHERE p.{owner}=? AND p.type=? AND p.entry_kind='payment'
+          AND NOT EXISTS (SELECT 1 FROM payments r WHERE r.reversal_of_id=p.id)
+        GROUP BY p.id
+        HAVING invalid OR typeof(p.amount_cents)!='integer' OR p.amount_cents<=0
+            OR typeof(refunded)!='integer' OR refunded<0
+            OR allocated<0 OR allocated>p.amount_cents-refunded
+            OR EXISTS (SELECT 1 FROM {allocations} d WHERE d.payment_id=p.id
+                       GROUP BY d.{key} HAVING SUM(d.amount_cents)<0)
+        LIMIT 1
+    """, (party_id, direction))
+    row = rows.fetchone()
+    return row["id"] if row else None
+
+
+def supplier_settlement_conflict(conn, supplier_id):
+    rows = conn.execute("""
+        SELECT b.id,b.purchase_price_cents*b.quantity -
+                  COALESCE((SELECT SUM(amount_cents) FROM purchase_returns
+                            WHERE batch_id=b.id),0) payable,
+               COALESCE(SUM(a.amount_cents),0) allocated,
+               SUM(CASE WHEN p.entry_kind='payment' AND v.id IS NULL
+                        THEN a.amount_cents ELSE 0 END) active,
+               MAX(a.id IS NOT NULL AND (p.supplier_id IS NOT b.supplier_id
+                   OR p.type IS NOT 'payable' OR p.entry_kind NOT IN ('payment','reversal')
+                   OR typeof(a.amount_cents)!='integer')) invalid
+        FROM batches b LEFT JOIN supplier_payment_allocations a ON a.batch_id=b.id
+        LEFT JOIN payments p ON p.id=a.payment_id
+        LEFT JOIN payments v ON v.reversal_of_id=p.id
+        WHERE b.supplier_id=? AND b.deleted_at IS NULL
+        GROUP BY b.id
+        HAVING invalid OR allocated!=active OR allocated<0 OR allocated>payable
+        LIMIT 1
+    """, (supplier_id,))
+    row = rows.fetchone()
+    return row["id"] if row else None
+
+
 def customer_settlement_conflict(conn, customer_id):
     """Check every order before filtering for FIFO, including apparently settled ones.
 

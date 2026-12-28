@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from src.services.party_service import require_active_party
-from src.services.posting_guard import adjust_supplier_balance, check_customer_settlements, verify_postings
+from src.services.posting_guard import (
+    adjust_supplier_balance, check_customer_settlements, check_supplier_settlements, verify_postings,
+)
 from src.models.connection import connect, transaction
 from src.models.inventory_repository import (
     apply_inventory_delta,
@@ -463,6 +465,7 @@ class ReturnService:
             if not batch or batch["supplier_id"] is None:
                 raise NotFoundError("供应商采购批次不存在")
             require_active_party(conn, False, batch["supplier_id"])
+            check_supplier_settlements(conn, batch["supplier_id"])
             if quantity > batch["remaining"]:
                 raise InsufficientStockError("采购退货数量超过当前可用库存")
             amount_cents = batch["purchase_price_cents"] * quantity
@@ -577,4 +580,5 @@ class ReturnService:
             log_operation(conn, "采购退货", "purchase_returns", return_id, reason)
             request.save(purchase_return_id=return_id)
             verify_postings(conn, batch_id=batch_id, purchase_id=return_id)
+            check_supplier_settlements(conn, batch["supplier_id"], after_write=True)
             return return_id

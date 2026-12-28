@@ -861,17 +861,17 @@ class MigrationReconcileRestoreTests(_Base):
     def _legacy_supplier_missing_balance(self):
         self._use_legacy_party_balances()
         with transaction(self.db) as conn:
-            supplier = conn.execute("INSERT INTO suppliers(name) VALUES ('旧版新增供应商')").lastrowid
-        # Reproduce the old writer's NULL arithmetic only while constructing
-        # the historical fixture. The current writer must reject such a cache.
-        def legacy_adjust(conn, owner, delta):
-            conn.execute("UPDATE suppliers SET balance_cents=balance_cents+? WHERE id=?", (delta, owner))
-        with patch("src.models.repositories.adjust_supplier_balance", legacy_adjust):
-            self.stock.receive_batch(
-                product_id=self.product, purchase_price_cents=1200, quantity=2,
-                date=self.day, supplier_id=supplier,
-            )
-            self.payments.record_supplier_payment(supplier, 3000, self.day, account_id=self.account)
+            supplier = conn.execute("INSERT INTO suppliers(name,balance_cents) VALUES ('旧版新增供应商',0)").lastrowid
+        self.stock.receive_batch(
+            product_id=self.product, purchase_price_cents=1200, quantity=2,
+            date=self.day, supplier_id=supplier,
+        )
+        self.payments.record_supplier_payment(supplier, 3000, self.day, account_id=self.account)
+        self.assertEqual(self._supplier_balance(supplier), -600)
+        # Inject the historical NULL result only in this synthetic fixture.
+        # Current preflight rejects NULL before the old adjustment hook runs.
+        with transaction(self.db) as conn:
+            conn.execute("UPDATE suppliers SET balance_cents=NULL WHERE id=?", (supplier,))
         self.assertIsNone(self._supplier_balance(supplier))
         return supplier
 

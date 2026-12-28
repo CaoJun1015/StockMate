@@ -7,7 +7,9 @@ from dataclasses import asdict, dataclass
 from datetime import date
 
 from src.services.party_service import require_active_party
-from src.services.posting_guard import adjust_supplier_balance, check_customer_settlements, verify_postings
+from src.services.posting_guard import (
+    adjust_supplier_balance, check_customer_settlements, check_supplier_settlements, verify_postings,
+)
 from src.models.connection import connect, transaction
 from src.models.finance_repository import (
     account_balance_cents,
@@ -33,7 +35,6 @@ from src.models.repositories import (
 )
 from src.services.business_request import BusinessRequest
 from src.services.funds import FundsImpact, funds_audit as _funds_audit
-from src.models.finance_queries import counterparty_rows
 from src.services.exceptions import DataConflictError, NotFoundError, ValidationError
 from src.services.ledger_posting_service import LedgerPostingService
 
@@ -140,7 +141,7 @@ class PaymentService:
         if customer:
             summary = check_customer_settlements(conn, owner_id)
         else:
-            summary, = counterparty_rows(conn, "supplier", include_settled=True, party_id=owner_id)
+            summary = check_supplier_settlements(conn, owner_id)
         rows, remaining = _plan(conn, customer, owner_id, amount, quote_id)
         return PaymentPreview(customer, owner_id, party["name"], summary["balance_cents"],
                               pay_date, remark, _funds(conn, account, amount, customer), rows, remaining,
@@ -350,6 +351,7 @@ class PaymentService:
             )
             request.save(payment_id=payment_id)
             verify_postings(conn, payments=(payment_id,))
+            check_supplier_settlements(conn, supplier_id, after_write=True)
             return payment_id
 
     @staticmethod
@@ -377,6 +379,8 @@ class PaymentService:
             )
         if customer:
             check_customer_settlements(conn, payment["customer_id"])
+        else:
+            check_supplier_settlements(conn, payment["supplier_id"])
         return payment
 
     def _void_in_transaction(self, conn, payment_id: int, reason: str, reversal_date: str) -> int:
@@ -459,6 +463,8 @@ class PaymentService:
         verify_postings(conn, payments=(payment_id, reversal_id))
         if payment["type"] == "receivable":
             check_customer_settlements(conn, payment["customer_id"], after_write=True)
+        else:
+            check_supplier_settlements(conn, payment["supplier_id"], after_write=True)
         return reversal_id
 
     def void_payment(
@@ -606,4 +612,6 @@ class PaymentService:
             verify_postings(conn, payments=(replacement_id,))
             if customer:
                 check_customer_settlements(conn, owner_id, after_write=True)
+            else:
+                check_supplier_settlements(conn, owner_id, after_write=True)
             return replacement_id
