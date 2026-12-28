@@ -10,7 +10,7 @@ from src.models.connection import (
     database_version_and_integrity, file_sha256, get_database_path, isolated_preview, transaction,
 )
 from src.models.finance_queries import get_missing_supplier_ledger_balances
-from src.models.migrations import verify_current_database
+from src.models.migrations import UnexpectedBusinessTrigger, verify_current_database
 from src.models.repair_repository import (
     batch_evidence, maintenance_blocker, quote_evidence, refresh_cache, snapshot_digest,
     supplier_evidence, unused_customer,
@@ -19,7 +19,7 @@ from src.models.repositories import audit, log_operation
 from src.models.schema import SCHEMA_VERSION
 from src.services.data_safety import check_backup_file
 from src.services.exceptions import DataConflictError, ValidationError
-from src.services.reconciliation_service import ReconciliationReport, ReconciliationService
+from src.services.reconciliation_service import ReconciliationIssue, ReconciliationReport, ReconciliationService
 from src.utils.money import format_yuan
 
 
@@ -160,7 +160,11 @@ class HistoricalRepairService:
     def audit(self) -> HistoricalRepairPlan:
         with closing(connect(self.db_path, read_only=True)) as conn:
             conn.execute("BEGIN")
-            report = ReconciliationService(self.db_path).run(conn=conn, require_current=True)
+            try:
+                report = ReconciliationService(self.db_path).run(conn=conn, require_current=True)
+            except UnexpectedBusinessTrigger as exc:
+                issue = ReconciliationIssue("UNEXPECTED_TRIGGER", str(exc))
+                return HistoricalRepairPlan(ReconciliationReport("", (issue,)), blocked=str(exc))
             if report.is_clean:
                 return HistoricalRepairPlan(report)
             changes = _derive(conn, report)

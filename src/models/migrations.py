@@ -6,8 +6,9 @@ import json
 import math
 from contextlib import closing
 from src.models.amount_checks import verify_copied_facts
+from src.models.schema_checks import structure_error
 from src.models.backup_contract import business_columns
-from src.models.write_guard import check_guards, install_guards
+from src.models.write_guard import guard_status, install_guards
 import sqlite3
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
@@ -22,6 +23,10 @@ class DatabaseMigrationError(RuntimeError):
         super().__init__(message)
         self.backup = backup
         self.rollback_status = None
+
+
+class UnexpectedBusinessTrigger(DatabaseMigrationError):
+    """An unrecognized trigger could modify evidence on a normal business write."""
 
 
 class NewerDatabaseError(DatabaseMigrationError):
@@ -620,37 +625,16 @@ def _verify_database_structure(
     backup: BackupInfo | None,
 ) -> tuple[list[str], list[dict]]:
     _verify_v6_schema(conn)
-    if not check_guards(conn):
+    valid, extra = guard_status(conn)
+    if not valid:
         raise DatabaseMigrationError("schema 10 写入保护缺失或定义已变化，已停止使用", backup)
+    for name, table in extra.items():
+        if table in business_columns():
+            raise UnexpectedBusinessTrigger(f"{table} 存在额外触发器 {name}，无法保证写入结果，请保留现场核查", backup)
     if not conn.execute("SELECT 1 FROM schema_migrations WHERE version=?", (SCHEMA_VERSION,)).fetchone():
         raise DatabaseMigrationError("当前数据库缺少对应版本的迁移记录", backup)
-    if not _table_exists(conn, "payment_refund_allocations"):
-        raise DatabaseMigrationError("schema v7 missing payment_refund_allocations")
-    request_columns = _columns(conn, "business_requests")
-    required = {"id", "operation", "request_key", "input_json", "payment_id",
-                "batch_id", "shipment_id", "sales_return_id", "purchase_return_id",
-                "allocated_cents", "warnings_json"}
-    if not required.issubset(request_columns):
-        raise DatabaseMigrationError("schema v8 请求表结构不完整", backup)
-    unique_keys = conn.execute("""
-        SELECT 1 FROM pragma_index_list('business_requests') i
-        WHERE i.[unique]=1 AND i.partial=0
-          AND (SELECT COUNT(*) FROM pragma_index_info(i.name))=2
-          AND EXISTS (SELECT 1 FROM pragma_index_info(i.name)
-                      WHERE seqno=0 AND name='operation')
-          AND EXISTS (SELECT 1 FROM pragma_index_info(i.name)
-                      WHERE seqno=1 AND name='request_key')
-    """).fetchone()
-    if not unique_keys:
-        raise DatabaseMigrationError("schema v8 请求键缺少唯一约束", backup)
-    if not _table_exists(conn, "sn_attribution_reviews"):
-        raise DatabaseMigrationError("schema v9 缺少 sn_attribution_reviews 表", backup)
-    # A successful accounting check does not exercise every desktop query.
-    # Compare against the shipped column set, allowing extra legacy columns.
-    for table, fields in business_columns().items():
-        missing = fields.keys() - _columns(conn, table)
-        if missing:
-            raise DatabaseMigrationError(f"业务表 {table} 缺少字段 {', '.join(sorted(missing))}", backup)
+    if error := structure_error(conn):
+        raise DatabaseMigrationError(error, backup)
     check = conn.execute("PRAGMA integrity_check").fetchone()[0]
     if check != "ok":
         raise DatabaseMigrationError(f"迁移后完整性检查失败: {check}", backup)

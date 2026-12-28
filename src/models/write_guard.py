@@ -32,9 +32,14 @@ def install_guards(conn):
         conn.execute(sql)
 
 
-def check_guards(conn, *, exact=False):
-    actual = dict(conn.execute("SELECT name,sql FROM sqlite_master WHERE type='trigger'"))
+def guard_status(conn):
+    actual = {name: (table, sql) for name, table, sql in
+              conn.execute("SELECT name,tbl_name,sql FROM sqlite_master WHERE type='trigger'")}
     expected = guards()
-    return (not exact or len(expected) == len(actual)) and all(
-        actual.get(name) == sql for name, sql in expected.items()
-    )
+    valid = all(name in actual and actual[name][1] == sql for name, sql in expected.items())
+    return valid, {name: actual[name][0] for name in actual.keys() - expected.keys()}
+
+
+def check_guards(conn, *, exact=False):
+    valid, extra = guard_status(conn)
+    return valid and (not exact or not extra)
