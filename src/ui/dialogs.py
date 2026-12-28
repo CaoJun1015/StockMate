@@ -37,7 +37,7 @@ from src.utils.shipment_flow import inspect_sns
 from src.models.inventory_repository import normalize_sn_list
 
 
-from src.ui.utils import _validate_date
+from src.ui.utils import _validate_date, refreshing_table
 # Compatibility import: keep a single inventory dialog implementation.
 from src.ui.finance_dialogs import BatchDialog
 
@@ -1061,7 +1061,7 @@ class OperationLogDialog(QDialog):
         self.table = QTableWidget()
         self.table.setAlternatingRowColors(True)
         self.table.setColumnCount(4)
-        self.table.setHorizontalHeaderLabels(["时间", "操作", "对象", "描述"])
+        self.table.setHorizontalHeaderLabels(["记录时间（本地）", "操作", "对象", "描述"])
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.horizontalHeader().setStretchLastSection(True)
@@ -1086,18 +1086,13 @@ class OperationLogDialog(QDialog):
 
     def load_logs(self):
         logs = get_operation_logs(limit=50)
-        self.table.setRowCount(len(logs))
-        for i, log in enumerate(logs):
-            self.table.setItem(i, 0, QTableWidgetItem(log.get("created_at", "")))
-            self.table.setItem(i, 1, QTableWidgetItem(log.get("operation", "")))
-            self.table.setItem(
-                i,
-                2,
-                QTableWidgetItem(
-                    format_operation_object(
-                        log.get("table_name"), log.get("record_id")
-                    )
-                ),
-            )
-            self.table.setItem(i, 3, QTableWidgetItem(log.get("description", "")))
-        self.table.browse.prepare()
+        with refreshing_table(self.table):
+            self.table.setRowCount(len(logs))
+            for i, log in enumerate(logs):
+                stamp = QTableWidgetItem(log["recorded_local"] or "时间待核对")
+                stamp.setToolTip(f"原始记录时间（UTC） {log['created_at'] or '缺失'}")
+                self.table.setItem(i, 0, stamp)
+                self.table.setItem(i, 1, QTableWidgetItem(log["operation"]))
+                subject = format_operation_object(log["table_name"], log["record_id"])
+                self.table.setItem(i, 2, QTableWidgetItem(subject))
+                self.table.setItem(i, 3, QTableWidgetItem(log["description"] or ""))

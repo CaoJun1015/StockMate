@@ -319,7 +319,8 @@ def get_operation_logs(limit: int = 100, db_path=None) -> list[dict]:
         return [
             dict(row)
             for row in conn.execute(
-                "SELECT * FROM operation_logs ORDER BY created_at DESC LIMIT ?",
+                "SELECT *, datetime(created_at,'localtime') AS recorded_local "
+                "FROM operation_logs ORDER BY created_at DESC,id DESC LIMIT ?",
                 (limit,),
             ).fetchall()
         ]

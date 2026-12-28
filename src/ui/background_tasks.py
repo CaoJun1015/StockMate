@@ -128,6 +128,7 @@ def start_background_task(owner, key: str, work, on_success, on_failure) -> bool
     worker.completed.connect(thread.quit)
     worker.failed.connect(thread.quit)
     thread.finished.connect(worker.deleteLater)
+    thread.finished.connect(callbacks.deleteLater)
     thread.finished.connect(lambda: tasks.pop(key, None))
     thread.finished.connect(thread.deleteLater)
     context = copy_context()
