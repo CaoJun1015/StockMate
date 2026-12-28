@@ -7,12 +7,35 @@ from pathlib import Path
 from uuid import uuid4
 from datetime import datetime
 from openpyxl import Workbook
+from openpyxl.comments import Comment
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from src.utils.quote_profit import quote_profit, summarize_quotes
-from src.utils.money import cents_to_yuan
+from src.utils.money import cents_to_decimal
+
+
+def _excel_yuan(cents):
+    """Keep ordinary cells numeric. Avoid rounding a cent past 15 digits."""
+    if type(cents) is not int:
+        return "待核对"
+    value = cents_to_decimal(cents)
+    return f"{value:.2f}" if abs(cents) >= 10**15 else float(value)
+
+
+def _pending_receipt(status, net, received, sales):
+    if status in ("待确认", "已报价", "已取消", "已全退"):
+        return "不适用"
+    if (status not in ("已出库", "已收款") or type(net) is not int or type(received) is not int
+            or sales != net or not 0 <= received <= net):
+        return "待核对"
+    if not net:
+        return "不适用"
+    return _excel_yuan(net - received) if net > received else "已结清"
 
 
 def _save_workbook_atomically(workbook, output_path):
+    for sheet in workbook:
+        sheet["A1"].comment = Comment(
+            "金额单位为元。分值超过 15 位时保留两位小数并存为文本，Excel 求和会忽略这些文本金额。", "StockMate")
     target = Path(output_path)
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(f".{target.stem}.{uuid4().hex}{target.suffix}")
@@ -75,13 +98,15 @@ def export_quotes_to_excel(quotes, output_path=None):
 
 
     for row_idx, q in enumerate(quotes, 2):
-        purchase_price = q.get("purchase_price_cents", 0) or 0
-        quote_price = q.get("quote_price_cents", 0) or 0
-        quantity = q.get("quote_quantity", 1) or 1
-        net_total = q.get("net_total_cents", quote_price * quantity) or 0
+        purchase_price = q.get("purchase_price_cents")
+        quote_price = q.get("quote_price_cents")
+        quantity = q.get("quote_quantity", 1)
+        net_total = q.get("net_total_cents")
+        if "net_total_cents" not in q and type(quote_price) is int and type(quantity) is int:
+            net_total = quote_price * quantity
         basis, profit = quote_profit(q)
-        received = q.get("received_amount_cents", 0) or 0
-
+        received = q.get("received_amount_cents", 0)
+        status_val = q.get("status", "待确认")
 
         row_data = [
             q.get("quote_date", ""),
@@ -92,14 +117,14 @@ def export_quotes_to_excel(quotes, output_path=None):
             q.get("storage", ""),
             q.get("gpu", ""),
             q.get("supplier_name", "") or "",
-            cents_to_yuan(purchase_price),
+            _excel_yuan(purchase_price),
             quantity,
-            cents_to_yuan(quote_price),
-            cents_to_yuan(net_total),
-            cents_to_yuan(profit) if profit is not None else None,
-            q.get("status", "待确认"),
-            cents_to_yuan(received),
-            cents_to_yuan(max(net_total - received, 0)) if net_total > received else "已结清",
+            _excel_yuan(quote_price),
+            _excel_yuan(net_total),
+            _excel_yuan(profit) if profit is not None else None,
+            status_val,
+            _excel_yuan(received),
+            _pending_receipt(status_val, net_total, received, q.get("actual_sales_cents")),
             q.get("sn_list", "") or "",
             q.get("remark", ""),
             q.get("paid", "否"),
@@ -127,7 +152,6 @@ def export_quotes_to_excel(quotes, output_path=None):
             "待确认": "9E9E9E", "已报价": "1976D2", "已出库": "F57C00",
             "已收款": "388E3C", "已全退": "7B1FA2", "已取消": "BDBDBD",
         }
-        status_val = q.get("status", "待确认")
         if status_val in status_colors:
             status_cell.fill = PatternFill(start_color=status_colors[status_val], end_color=status_colors[status_val], fill_type="solid")
             status_cell.font = Font(size=10, color="FFFFFF", bold=True)
@@ -136,17 +160,19 @@ def export_quotes_to_excel(quotes, output_path=None):
     summary_row = len(quotes) + 2
     totals = summarize_quotes(quotes)
     ws.cell(summary_row, 8, "实际合计")
-    ws.cell(summary_row, 9, cents_to_yuan(totals["cost"]))
-    ws.cell(summary_row, 12, cents_to_yuan(totals["sales"]))
-    ws.cell(summary_row, 13, cents_to_yuan(totals["actual"]))
+    ws.cell(summary_row, 9, _excel_yuan(totals["cost"]))
+    ws.cell(summary_row, 12, _excel_yuan(totals["sales"]))
+    ws.cell(summary_row, 13, _excel_yuan(totals["actual"]))
     ws.cell(summary_row + 1, 8, "预计合计")
-    ws.cell(summary_row + 1, 13, cents_to_yuan(totals["estimated"]))
+    ws.cell(summary_row + 1, 13, _excel_yuan(totals["estimated"]))
     ws.cell(summary_row + 2, 8, "待核对笔数")
     ws.cell(summary_row + 2, 10, totals["pending_count"])
 
     # 列宽
     col_widths = [12, 12, 16, 14, 8, 8, 10, 10, 10, 8, 10, 10, 10, 10, 10, 10, 15, 20, 10, 12]
     for i, w in enumerate(col_widths, 1):
+        if i in (9, 11, 12, 13, 15, 16):
+            w = 24
         ws.column_dimensions[chr(64 + i)].width = w
 
     # 冻结首行
@@ -201,17 +227,17 @@ def export_finance_to_excel(
         "经营总览",
         ["指标", "金额（元）"],
         [
-            ["资金总额", float(cents_to_yuan(dashboard["funds_cents"]))],
-            ["客户应收", float(cents_to_yuan(dashboard["receivable_cents"]))],
-            ["客户预收", float(cents_to_yuan(dashboard["customer_advance_cents"]))],
-            ["供应商应付", float(cents_to_yuan(dashboard["payable_cents"]))],
-            ["供应商预付", float(cents_to_yuan(dashboard["supplier_advance_cents"]))],
-            ["销售额", float(cents_to_yuan(dashboard["sales_cents"]))],
-            ["商品成本", float(cents_to_yuan(dashboard["cogs_cents"]))],
-            ["毛利润", float(cents_to_yuan(dashboard["gross_profit_cents"]))],
-            ["费用", float(cents_to_yuan(dashboard["expense_cents"]))],
-            ["净利润", float(cents_to_yuan(dashboard["net_profit_cents"]))],
-            ["资金净变化", float(cents_to_yuan(dashboard["cash_change_cents"]))],
+            ["资金总额", _excel_yuan(dashboard["funds_cents"])],
+            ["客户应收", _excel_yuan(dashboard["receivable_cents"])],
+            ["客户预收", _excel_yuan(dashboard["customer_advance_cents"])],
+            ["供应商应付", _excel_yuan(dashboard["payable_cents"])],
+            ["供应商预付", _excel_yuan(dashboard["supplier_advance_cents"])],
+            ["销售额", _excel_yuan(dashboard["sales_cents"])],
+            ["商品成本", _excel_yuan(dashboard["cogs_cents"])],
+            ["毛利润", _excel_yuan(dashboard["gross_profit_cents"])],
+            ["费用", _excel_yuan(dashboard["expense_cents"])],
+            ["净利润", _excel_yuan(dashboard["net_profit_cents"])],
+            ["资金净变化", _excel_yuan(dashboard["cash_change_cents"])],
         ],
     )
     accounts = list_financial_accounts(include_inactive=True, db_path=db_path)
@@ -221,7 +247,7 @@ def export_finance_to_excel(
         [
             [
                 row["name"],
-                float(cents_to_yuan(row["balance_cents"])),
+                _excel_yuan(row["balance_cents"]),
                 "正常" if row["is_active"] else "已停用",
             ]
             for row in accounts
@@ -241,8 +267,8 @@ def export_finance_to_excel(
                 row["account_name"],
                 row["event_type"],
                 row.get("customer_name") or row.get("supplier_name") or "",
-                float(cents_to_yuan(row["debit_cents"])),
-                float(cents_to_yuan(row["credit_cents"])),
+                _excel_yuan(row["debit_cents"]),
+                _excel_yuan(row["credit_cents"]),
                 row["status"],
                 row.get("reason") or row.get("remark") or "",
             ]
@@ -265,7 +291,7 @@ def export_finance_to_excel(
                 f"{row['source_type']}#{row.get('source_id') or ''}",
                 row.get("customer_name") or "",
                 row.get("supplier_name") or "",
-                float(cents_to_yuan(row["cash_change_cents"])),
+                _excel_yuan(row["cash_change_cents"]),
                 row["status"],
                 row.get("remark") or "",
                 row.get("reason") or "",
@@ -283,7 +309,7 @@ def export_finance_to_excel(
                 row["entry_date"],
                 row["event_type"],
                 f"{row['source_type']}#{row.get('source_id') or ''}",
-                float(cents_to_yuan(row["debit_total_cents"])),
+                _excel_yuan(row["debit_total_cents"]),
                 row["status"],
                 row.get("reason") or "",
                 row.get("remark") or "",
@@ -299,8 +325,8 @@ def export_finance_to_excel(
             [
                 [
                     row["name"],
-                    row["id"], cents_to_yuan(row["open_cents"]),
-                    cents_to_yuan(row["advance_cents"]), cents_to_yuan(row["balance_cents"]),
+                    row["id"], _excel_yuan(row["open_cents"]),
+                    _excel_yuan(row["advance_cents"]), _excel_yuan(row["balance_cents"]),
                     row["status"],
                     row.get("open_item_count") or 0,
                     row.get("oldest_open_date") or "",
@@ -322,19 +348,13 @@ def export_finance_to_excel(
         [
             [
                 row["label"],
-                float(cents_to_yuan(row["sales_cents"])),
-                float(cents_to_yuan(row["cogs_cents"])),
-                float(cents_to_yuan(row["sales_cents"] - row["cogs_cents"])),
-                float(cents_to_yuan(row["expense_cents"])),
-                float(cents_to_yuan(row["other_income_cents"])),
-                float(
-                    cents_to_yuan(
-                        row["sales_cents"]
-                        - row["cogs_cents"]
-                        - row["expense_cents"]
-                        + row["other_income_cents"]
-                    )
-                ),
+                _excel_yuan(row["sales_cents"]),
+                _excel_yuan(row["cogs_cents"]),
+                _excel_yuan(row["sales_cents"] - row["cogs_cents"]),
+                _excel_yuan(row["expense_cents"]),
+                _excel_yuan(row["other_income_cents"]),
+                _excel_yuan(row["sales_cents"] - row["cogs_cents"]
+                            - row["expense_cents"] + row["other_income_cents"]),
             ]
             for row in profit
         ],
