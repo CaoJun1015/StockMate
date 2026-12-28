@@ -559,9 +559,14 @@ class StatementDialog(QDialog):
         self.query_btn.clicked.connect(self._query)
         top_row.addWidget(self.query_btn)
 
+        self.customer_export_btn = QPushButton("导出客户版 Excel")
+        self.customer_export_btn.setToolTip("仅列出库订单、退货和往来，不含进价、成本、毛利和备注。")
+        self.customer_export_btn.setObjectName("successBtn")
+        self.customer_export_btn.clicked.connect(self._export_customer)
+        top_row.addWidget(self.customer_export_btn)
         self.export_btn = QPushButton("导出内部 Excel")
         self.export_btn.setToolTip("包含进价、成本、毛利和内部备注，请勿直接发给客户。")
-        self.export_btn.setObjectName("successBtn")
+        self.export_btn.setObjectName("ghostBtn")
         self.export_btn.clicked.connect(self._export_excel)
         top_row.addWidget(self.export_btn)
 
@@ -598,13 +603,14 @@ class StatementDialog(QDialog):
 
     def _update_action_states(self):
         self.export_btn.setEnabled(self._queried == self._selection())
+        self.customer_export_btn.setEnabled(self.export_btn.isEnabled())
 
     def _invalidate(self):
         self._queried = None
         self._records = self._balance = None
         self._party = self._current = self._range = ""
         self.statement_table.setRowCount(0)
-        self.summary_label.setText("请选择客户和日期后查询。导出文件含进价、成本、毛利和备注，仅供内部核对。")
+        self.summary_label.setText("请选择客户和日期后查询。对外核账请选择客户版，内部版含进价、成本、毛利和备注。")
         self._update_action_states()
 
     def _open_quote(self):
@@ -705,6 +711,13 @@ class StatementDialog(QDialog):
 
     @guarded_action
     def _export_excel(self):
+        self._export_statement(customer_copy=False)
+
+    @guarded_action
+    def _export_customer(self):
+        self._export_statement(customer_copy=True)
+
+    def _export_statement(self, *, customer_copy):
         if self._queried != self._selection():
             self._invalidate()
             QMessageBox.warning(self, "提示", "请先查询并核对当前客户和日期。")
@@ -720,12 +733,15 @@ class StatementDialog(QDialog):
             self._invalidate()
             QMessageBox.warning(self, "对账单已变化", "客户或账目已变化，请重新查询，核对后再导出。")
             return
+        from src.utils.excel_export import export_customer_statement
+        export = export_customer_statement if customer_copy else export_statement_to_excel
         try:
-            output = export_statement_to_excel(self._records, self._party, self._current, self._range)
-        except OSError as exc:
+            output = export(self._records, self._party, self._current, self._range)
+        except (OSError, ValueError) as exc:
             QMessageBox.warning(self, "导出失败", str(exc))
             return
-        QMessageBox.information(self, "导出成功", f"对账单已导出:\n{output}")
+        notice = "客户版已导出，请核对收件人和金额。" if customer_copy else "内部版含进价、成本、毛利和备注，请勿外发。"
+        QMessageBox.information(self, "导出成功", f"{notice}\n{output}")
 
 
 def _statement_due(record, total, received, money):

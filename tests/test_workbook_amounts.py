@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from test_pending_regressions import _Base
 from src.models.queries import search_quotes
-from src.utils.excel_export import export_finance_to_excel, export_quotes_to_excel
+from src.utils.excel_export import export_customer_statement, export_finance_to_excel, export_quotes_to_excel
 
 
 class WorkbookAmounts(_Base):
@@ -21,6 +21,47 @@ class WorkbookAmounts(_Base):
 
     def export(self, rows):
         return self.book(export_quotes_to_excel(rows, self.root / "quotes.xlsx")).active
+
+    def test_customer_copy_has_only_sales_and_no_embedded_internal_fields(self):
+        from zipfile import ZipFile
+        from src.models.queries import get_customer_statement
+
+        q = self.quote(350001, 3)
+        self.stock.ship_quote(q, shipped_date=self.day)
+        self.payments.receive_customer_payment(self.customer, 700002, self.day, account_id=self.account)
+        self.returns.return_sale(q, quantity=1, return_date=self.day, reason="退一台", restock=True)
+        row, = get_customer_statement(self.customer, db_path=self.db)
+        row.update(remark="PRIVATE_NOTE", batch_remark="PRIVATE_BATCH", supplier_name="PRIVATE_SUPPLIER",
+                   note="PRIVATE_MODEL", series="=1+1", cpu="配置", sn_list="PRIVATE_SN")
+        records = [dict(row, status=status, series="PRIVATE_DRAFT") for status in ("待确认", "已报价", "已取消")]
+        path = self.root / "client.xlsx"
+        export_customer_statement([*records, row], "客户甲 #1", "往来", "范围", path)
+        with ZipFile(path) as archive:
+            xml = b"".join(archive.read(name) for name in archive.namelist()).decode("utf-8")
+            self.assertNotIn("PRIVATE_", xml)
+        book = self.book(path)
+        self.assertEqual(book.sheetnames, ["客户对账单"])
+        sheet = book.active
+        self.assertEqual(sheet.max_row, 6)
+        self.assertEqual(sheet["C5"].data_type, "s")
+        self.assertEqual(sheet["C5"].value, "=1+1")
+        self.assertEqual(list(sheet.values)[4][4:], (3, 1, 2, 3500.01, 7000.02, 7000.02, 0))
+        self.assertEqual(list(sheet.values)[5][8:], (7000.02, 7000.02, 0))
+        for text in ("进价", "成本", "毛利", "备注", "供应商"):
+            self.assertNotIn(text, str(list(sheet.values)))
+
+    def test_customer_copy_large_amounts_and_unverified_source(self):
+        cents = 9007199254740993
+        row = dict(id=1, status="已出库", series="机型", cpu="", quote_date=self.day, quote_quantity=1,
+                   returned_quantity=0, net_total_cents=cents, quote_price_cents=cents,
+                   received_amount_cents=0, actual_sales_cents=cents)
+        path = self.root / "large.xlsx"
+        with self.assertRaises(ValueError):
+            export_customer_statement([dict(row, actual_sales_cents=None)], "客户", "", "", path)
+        self.assertFalse(path.exists())
+        export_customer_statement([row], "客户", "", "", path)
+        sheet = self.book(path).active
+        self.assertEqual((sheet["I5"].value, sheet["K6"].value), ("90071992547409.93",) * 2)
 
     def test_pending_only_for_an_unsettled_sale(self):
         quote = self.quote(30001, 2)
@@ -125,9 +166,11 @@ class WorkbookAmounts(_Base):
         dlg.query_btn.click()
         self.assertEqual(dlg.statement_table.rowCount(), 1)
         self.assertTrue(dlg.export_btn.isEnabled())
+        self.assertTrue(dlg.customer_export_btn.isEnabled())
         select.setCurrentIndex(select.findData(other))
         self.assertEqual(dlg.statement_table.rowCount(), 0)
         self.assertFalse(dlg.export_btn.isEnabled())
+        self.assertFalse(dlg.customer_export_btn.isEnabled())
         self.assertNotIn("300.01", dlg.summary_label.text())
         select.setCurrentIndex(select.findData(self.customer))
         dlg._export_excel()

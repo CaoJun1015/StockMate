@@ -3,6 +3,7 @@ Excel 导出模块：将报价记录导出为 .xlsx 格式
 """
 
 import os
+import re
 from pathlib import Path
 from uuid import uuid4
 from datetime import datetime
@@ -46,6 +47,60 @@ def save_workbook_atomically(workbook, output_path):
         temporary.unlink(missing_ok=True)
         raise
     return str(target)
+
+
+def export_customer_statement(records, party, current, period, output_path=None):
+    """Build a separate workbook from customer-facing fields only."""
+    if output_path is None:
+        safe_name = re.sub(r'[\\/:*?"<>|]', "_", party)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        output_path = Path.home() / "Desktop" / f"客户对账单_{safe_name}_{stamp}.xlsx"
+
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "客户对账单"
+    headers = ["报价单号", "报价日期", "机型", "CPU", "原出库", "已退", "净数量",
+               "销售单价", "订单净额", "已分配", "订单未结"]
+    for i, text in enumerate((f"客户对账单　{party}", period, f"全部订单往来（不受日期筛选限制）　{current}"), 1):
+        sheet.merge_cells(start_row=i, start_column=1, end_row=i, end_column=len(headers))
+        cell = sheet.cell(i, 1, text)
+        cell.font = Font(size=15 if i == 1 else 10, bold=i == 1, color="173B59")
+        sheet.row_dimensions[i].height = 28 if i == 1 else 21
+    sheet.append(headers)
+    sold = returned = total = received = 0
+    for item in records:
+        if item["status"] not in ("已出库", "已收款", "已全退"):
+            continue
+        count, back = item["quote_quantity"], item["returned_quantity"]
+        net, paid = item["net_total_cents"], item["received_amount_cents"]
+        if not (0 <= back <= count and 0 <= paid <= net and net == item["actual_sales_cents"]):
+            raise ValueError(f"报价 #{item['id']} 的销售或分配待核对，未生成客户对账单。")
+        sheet.append([str(item["id"]), item["quote_date"], item["series"], item["cpu"],
+                      count, back, count - back, excel_yuan(item["quote_price_cents"]),
+                      excel_yuan(net), excel_yuan(paid), excel_yuan(net - paid)])
+        sold += count
+        returned += back
+        total += net
+        received += paid
+    sheet.append(["出库合计", None, None, None, sold, returned, sold - returned, None,
+                  excel_yuan(total), excel_yuan(received), excel_yuan(total - received)])
+    for cell in sheet[4]:
+        cell.fill = PatternFill("solid", fgColor="245574")
+        cell.font = Font(bold=True, color="FFFFFF")
+    for cell in sheet[sheet.max_row]:
+        cell.fill = PatternFill("solid", fgColor="E4F1F1")
+        cell.font = Font(bold=True, color="173B59")
+    for col, width in zip("ABCDEFGHIJK", (14, 15, 25, 16, 10, 9, 10, 24, 24, 24, 24)):
+        sheet.column_dimensions[col].width = width
+    for row in sheet.iter_rows(min_row=5):
+        # Treat model descriptions as literal text even if they start with '='.
+        for cell in row[:4]:
+            if isinstance(cell.value, str):
+                cell.data_type = "s"
+        for cell in row[7:]:
+            cell.number_format = "#,##0.00"
+    sheet.freeze_panes = "C5"
+    return save_workbook_atomically(book, output_path)
 
 
 def export_quotes_to_excel(quotes, output_path=None):
