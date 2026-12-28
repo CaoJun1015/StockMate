@@ -9,6 +9,7 @@ from unittest.mock import patch
 from src.models import connection as db
 from src.models.queries import export_backup_data
 from src.services import database_service as service
+from src.services.data_safety import export_database_copy
 from src.services.product_service import ProductService
 from test_pending_regressions import _Base
 
@@ -61,7 +62,25 @@ class PendingRestoreTests(_Base):
         self.assert_stopped()
         with self.assertRaises(db.PendingRestore):
             service.require_unused_trial_target(self.target)
+        with self.assertRaises(db.PendingRestore):
+            export_database_copy(self.db, self.target)
         self.assertFalse(self.target.exists())
+
+    def test_export_rechecks_before_rename_and_rotation_keeps_pending_file(self):
+        empty = self.root / "other.db"
+
+        def late_marker(path):
+            db.pending_restore_path(empty).touch()
+            return db.file_sha256(path)
+
+        with patch("src.services.data_safety.file_sha256", late_marker), self.assertRaises(db.PendingRestore):
+            export_database_copy(self.db, empty)
+        self.assertFalse(empty.exists())
+        keep = db.create_backup(self.db)
+        db.pending_restore_path(keep.path).touch()
+        with patch.object(db, "MAX_BACKUPS", 1):
+            db.create_backup(self.db)
+        self.assertEqual(db.file_sha256(keep.path), keep.sha256)
 
     def test_failure_to_flush_marker_preserves_original_and_forbids_replacement(self):
         with service.prepare_database_restore(self.db, self.target) as prepared:

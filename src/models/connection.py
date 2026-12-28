@@ -309,6 +309,9 @@ def _publish_backup(staged: Path, folder: Path, prefix: str) -> Path:
         stamp = latest[0] + tick
     while True:
         target = folder / f"{prefix}_{stamp.strftime(_BACKUP_STAMP)}.db"
+        if os.path.lexists(pending_restore_path(target)):
+            stamp += tick
+            continue
         if any(os.path.lexists(str(target) + suffix) for suffix in ("-wal", "-shm", "-journal")):
             stamp += tick
             continue
@@ -350,7 +353,8 @@ def create_backup(
     if retain and prefix == "diaohuo_backup":
         backups = sorted(_dated_backups(backup_dir, prefix), reverse=True)
         for _, old in backups[MAX_BACKUPS:]:
-            old.unlink(missing_ok=True)
+            if not os.path.lexists(pending_restore_path(old)):
+                old.unlink(missing_ok=True)
 
     return BackupInfo(target, digest)
 

@@ -8,6 +8,7 @@ import os
 
 from src.models.connection import (
     BackupInfo, copy_database, database_version_and_integrity, file_sha256, get_app_path,
+    require_no_pending_restore,
 )
 from src.models.database_overview import DatabaseOverview, read_overview
 
@@ -75,6 +76,7 @@ def export_database_copy(source, destination):
     target = Path(destination).absolute()
     if target.suffix.lower() != ".db" or ":" in target.name:
         raise ValueError("请选择新的 .db 文件")
+    require_no_pending_restore(target.resolve())
     if target.resolve() == source or any(os.path.lexists(str(target) + suffix)
                                          for suffix in ("", "-wal", "-shm", "-journal")):
         raise FileExistsError("目标文件或关联文件已存在，请另存为新文件")
@@ -84,6 +86,7 @@ def export_database_copy(source, destination):
         if database_version_and_integrity(staged)[1] != "ok":
             raise ValueError("副本完整性检查失败")
         digest = file_sha256(staged)
+        require_no_pending_restore(target.resolve())
         if os.name == "nt":
             staged.rename(target)  # Windows refuses a destination created during export.
         else:
