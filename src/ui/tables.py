@@ -148,7 +148,7 @@ class Browse:
             width = table.columnWidth(j)
             if "日期" in title:
                 width = max(width, 118)
-            if title in ("记录时间","凭证录入时间","时间"):
+            if title in ("记录时间","记录时间（本地）","凭证录入时间","时间"):
                 width = max(width,220)
             if title in ("类型","往来主体","业务来源","关联","资金账户","状态","备注"):
                 width = max(width,150)
@@ -286,7 +286,8 @@ class Browse:
                 if monetary:
                     item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 if not isinstance(item, NumericTableWidgetItem) and (money or
-                        (title in ("编号","ID","数量","净数量","数量变化","凭证号","回库","凭证张数") and text.lstrip("-").isdigit())):
+                        (title in ("编号","ID","数量","净数量","数量变化","凭证号","回库","凭证张数",
+                                   "报价数量","已退数量","净出库数量") and text.lstrip("-").isdigit())):
                     new = NumericTableWidgetItem(item.text(), int(amount * 100) if money else int(text))
                     new.setData(Qt.ItemDataRole.UserRole, item.data(Qt.ItemDataRole.UserRole))
                     new.setTextAlignment(item.textAlignment())
@@ -296,7 +297,8 @@ class Browse:
                     item = new
                 if j == 0 and not self.remote:
                     item.setData(Qt.ItemDataRole.UserRole + 90,i)
-                item.setToolTip(item.text())
+                if title != "记录时间（本地）" or not item.toolTip():
+                    item.setToolTip(item.text())
         if not self.remote and self.sort:
             self.order()
         if not self.sort and (self.search or self.date_filter):

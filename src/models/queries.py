@@ -354,12 +354,11 @@ def get_quote_detail(quote_id: int, db_path=None) -> dict | None:
         conn.close()
 
 
-def _quote_query(keyword, date_from, date_to, customer_id, status, limit=None, offset=0):
-    conditions = [
-        "q.deleted_at IS NULL",
-        "b.deleted_at IS NULL",
-        "p.deleted_at IS NULL",
-    ]
+def _quote_query(keyword, date_from, date_to, customer_id, status, limit=None, offset=0,
+                 *, include_archived_stock=False):
+    conditions = ["q.deleted_at IS NULL"]
+    if not include_archived_stock:
+        conditions.extend(("b.deleted_at IS NULL", "p.deleted_at IS NULL"))
     params: list[object] = []
     if keyword:
         conditions.append("matches_text(?,p.series,p.cpu,p.ram,p.storage,p.gpu,c.name,b.remark,q.remark,b.sn_list,q.sn_list,s.name,q.id)")
@@ -523,40 +522,13 @@ def get_customer_statement(
     *,
     conn=None,
 ) -> list[dict]:
-    conditions = ["q.customer_id=?", "q.deleted_at IS NULL"]
-    params: list[object] = [customer_id]
-    if date_from:
-        conditions.append("q.quote_date>=?")
-        params.append(date_from)
-    if date_to:
-        conditions.append("q.quote_date<=?")
-        params.append(date_to)
+    if customer_id is None:
+        return []
+    # Keep historical orders even when their stock was archived. Use the
+    # same posted SALES and COGS lines as the quote screen, including returns.
+    sql, params = _quote_query("", date_from, date_to, customer_id, None, include_archived_stock=True)
     with read_snapshot(db_path, conn=conn) as conn:
-        return [
-            dict(row)
-            for row in conn.execute(
-                f"""
-                SELECT q.id,q.quote_date,q.quote_price_cents,q.quote_quantity,q.status,
-                       q.paid,q.received_amount_cents,p.series,p.cpu,p.ram,p.storage,p.gpu,
-                       COALESCE((SELECT SUM(sr.revenue_cents) FROM sales_returns sr
-                                 WHERE sr.quote_id=q.id),0) AS returned_revenue_cents,
-                       COALESCE((SELECT SUM(sr.quantity) FROM sales_returns sr
-                                 WHERE sr.quote_id=q.id),0) AS returned_quantity,
-                       q.quote_price_cents*q.quote_quantity-COALESCE((
-                           SELECT SUM(sr.revenue_cents) FROM sales_returns sr
-                           WHERE sr.quote_id=q.id),0) AS net_total_cents,
-                       b.purchase_price_cents,b.remark AS batch_remark,q.remark,
-                       CASE WHEN s.deleted_at IS NULL THEN s.name ELSE s.name||'（已归档）' END AS supplier_name
-                FROM quotes q
-                JOIN batches b ON q.batch_id=b.id
-                JOIN products p ON b.product_id=p.id
-                LEFT JOIN suppliers s ON b.supplier_id=s.id
-                WHERE {" AND ".join(conditions)}
-                ORDER BY q.quote_date,q.id
-                """,
-                params,
-            ).fetchall()
-        ]
+        return [dict(row) for row in conn.execute(sql + " ORDER BY q.quote_date,q.id", params)]
 
 
 def customer_statement_snapshot(customer_id: int, date_from: str, date_to: str, db_path=None):

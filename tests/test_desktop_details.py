@@ -65,5 +65,6 @@ class DesktopDetails(_Base):
         self.assertEqual(times["月初"], "2026-12-01 00:00:00")
         self.assertEqual(times["未知"], "时间待核对")
         self.assertEqual(times["缺失"], "时间待核对")
+        self.assertTrue(any(utc in table.item(i, 0).toolTip() for i in range(table.rowCount())))
         self.assertEqual(before, get_operation_logs(db_path=path))
         self.assertEqual(next(x["created_at"] for x in before if x["operation"] == "月初"), utc)

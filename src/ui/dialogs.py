@@ -29,6 +29,7 @@ from src.services.party_service import CustomerService
 from src.models.finance_queries import list_financial_accounts
 from src.ui.display_labels import format_operation_object
 from src.utils.money import cents_to_decimal, cents_to_yuan, format_yuan
+from src.utils.quote_profit import quote_profit
 from src.utils.shipment_flow import parse_sn_input, validate_sn
 from src.models.queries import shipment_sn_index
 from src.ui.inputs import MoneyEdit, guard_inputs, fill_customers, selected_customer
@@ -37,7 +38,7 @@ from src.utils.shipment_flow import inspect_sns
 from src.models.inventory_repository import normalize_sn_list
 
 
-from src.ui.utils import _validate_date, refreshing_table
+from src.ui.utils import _validate_date, NumericTableWidgetItem, refreshing_table
 # Compatibility import: keep a single inventory dialog implementation.
 from src.ui.finance_dialogs import BatchDialog
 
@@ -498,6 +499,17 @@ class PaymentEditDialog(QDialog):
 # ============================================================
 # 客户对账单对话框
 # ============================================================
+def _statement_margin(row):
+    """A selected batch price is never evidence of the cost of a shipment."""
+    basis, profit = quote_profit(row)
+    if row["status"] not in ("已出库", "已收款", "已全退"):
+        return basis, profit, None, None
+    net = row["quote_quantity"] - row["returned_quantity"]
+    if basis != "实际" or row["actual_sales_cents"] != row["net_total_cents"]:
+        return "待核对", None, net, None
+    return basis, profit, net, row["actual_cost_cents"]
+
+
 class StatementDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -536,7 +548,7 @@ class StatementDialog(QDialog):
         top_row.addWidget(self.query_btn)
 
         self.export_btn = QPushButton("导出内部 Excel")
-        self.export_btn.setToolTip("包含购入价、估算毛利和内部备注，请勿直接发给客户。")
+        self.export_btn.setToolTip("包含进价、成本、毛利和内部备注，请勿直接发给客户。")
         self.export_btn.setObjectName("successBtn")
         self.export_btn.clicked.connect(self._export_excel)
         top_row.addWidget(self.export_btn)
@@ -550,9 +562,10 @@ class StatementDialog(QDialog):
 
         self.statement_table = QTableWidget()
         self.statement_table.setAlternatingRowColors(True)
-        self.statement_table.setColumnCount(11)
+        self.statement_table.setColumnCount(14)
         self.statement_table.setHorizontalHeaderLabels(
-            ["日期", "机型", "CPU", "数量", "购入价", "报价", "估算毛利", "状态", "已分配", "订单未结", "备注"]
+            ["日期", "机型", "CPU", "报价数量", "报价批次进价", "报价", "订单毛利", "状态", "已分配", "订单未结",
+             "备注", "已退数量", "净出库数量", "实际成本"]
         )
         self.statement_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.statement_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -579,7 +592,7 @@ class StatementDialog(QDialog):
         self._records = self._balance = None
         self._party = self._current = self._range = ""
         self.statement_table.setRowCount(0)
-        self.summary_label.setText("请选择客户和日期后查询。导出文件含购入价、估算毛利和备注，仅供内部核对。")
+        self.summary_label.setText("请选择客户和日期后查询。导出文件含进价、成本、毛利和备注，仅供内部核对。")
         self._update_action_states()
 
     def _open_quote(self):
@@ -629,7 +642,6 @@ class StatementDialog(QDialog):
         self.summary_label.setWordWrap(True)
 
         self.statement_table.setRowCount(len(self._records))
-        total_cost = 0
         total_sale = 0
         total_received = 0
         for i, r in enumerate(self._records):
@@ -638,9 +650,7 @@ class StatementDialog(QDialog):
             quantity = r.get("quote_quantity", 1) or 1
             received = r.get("received_amount_cents", 0) or 0
             total_amount = r.get("net_total_cents", quote_price * quantity) or 0
-            net_quantity = max(quantity - (r.get("returned_quantity", 0) or 0), 0)
-            profit = (quote_price - purchase_price) * net_quantity
-            shipped = r.get("status") in ("已出库", "已收款", "已全退")
+            basis, profit, net_quantity, cost = _statement_margin(r)
 
             self.statement_table.setItem(i, 0, QTableWidgetItem(r.get("quote_date", "")))
             self.statement_table.item(i, 0).setData(Qt.ItemDataRole.UserRole, r["id"])
@@ -649,8 +659,10 @@ class StatementDialog(QDialog):
             self.statement_table.setItem(i, 3, QTableWidgetItem(str(quantity)))
             self.statement_table.setItem(i, 4, QTableWidgetItem(format_yuan(purchase_price)))
             self.statement_table.setItem(i, 5, QTableWidgetItem(format_yuan(quote_price)))
-            profit_item = QTableWidgetItem(format_yuan(profit))
-            profit_item.setForeground(QColor("#388E3C") if profit >= 0 else QColor("#D32F2F"))
+            profit_item = QTableWidgetItem(basis)
+            if profit is not None:
+                profit_item = NumericTableWidgetItem(f"{basis} {format_yuan(profit, decimals=2)}", profit)
+                profit_item.setForeground(QColor("#388E3C") if profit >= 0 else QColor("#D32F2F"))
             self.statement_table.setItem(i, 6, profit_item)
             self.statement_table.setItem(i, 7, QTableWidgetItem(r.get("status", "")))
             self.statement_table.setItem(i, 8, QTableWidgetItem(format_yuan(received)))
@@ -658,11 +670,15 @@ class StatementDialog(QDialog):
             self.statement_table.setItem(i, 9, QTableWidgetItem(due))
             merged_remark = " | ".join(filter(None, [r.get("batch_remark", "") or "", r.get("remark", "") or ""]))
             self.statement_table.setItem(i, 10, QTableWidgetItem(merged_remark))
-
-            if shipped:
-                total_cost += purchase_price * net_quantity
+            self.statement_table.setItem(i, 11, QTableWidgetItem(str(r["returned_quantity"])))
+            if net_quantity is not None:
+                self.statement_table.setItem(i, 12, QTableWidgetItem(str(net_quantity)))
+                self.statement_table.setItem(i, 13, QTableWidgetItem(format_yuan(cost) if cost is not None else "待核对"))
                 total_sale += total_amount
                 total_received += received
+            else:
+                self.statement_table.setItem(i, 12, QTableWidgetItem("—"))
+                self.statement_table.setItem(i, 13, QTableWidgetItem("—"))
 
         self.statement_table.browse.prepare()
 
@@ -716,13 +732,14 @@ def export_statement_to_excel(records, customer_name, current="", period=""):
     desktop = os.path.join(os.path.expanduser("~"), "Desktop")
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     safe_name = re.sub(r'[\\/:*?"<>|]', "_", customer_name)
-    output_path = os.path.join(desktop, f"对账单_{safe_name}_{timestamp}.xlsx")
+    output_path = os.path.join(desktop, f"内部对账单_{safe_name}_{timestamp}.xlsx")
 
     wb = Workbook()
     ws = wb.active
-    ws.title = "对账单"
+    ws.title = "内部对账单"
 
-    headers = ["日期", "机型", "CPU", "数量", "购入价", "报价", "净金额", "估算毛利", "状态", "已分配", "订单未结", "备注"]
+    headers = ["日期", "机型", "CPU", "报价数量", "报价批次进价", "报价", "净金额", "订单毛利", "状态",
+               "已分配", "订单未结", "内部备注", "已退数量", "净出库数量", "实际成本", "毛利口径", "报价单号"]
     header_font = Font(bold=True, size=11, color="FFFFFF")
     header_fill = PatternFill(start_color="4472C4", end_color="4472C4", fill_type="solid")
     header_alignment = Alignment(horizontal="center", vertical="center")
@@ -741,6 +758,7 @@ def export_statement_to_excel(records, customer_name, current="", period=""):
         cell.border = thin_border
 
     total_cost = 0
+    total_quantity = total_returned = 0
     total_sale = 0
     total_received = 0
     for row_idx, r in enumerate(records, 2):
@@ -749,17 +767,16 @@ def export_statement_to_excel(records, customer_name, current="", period=""):
         quantity = r.get("quote_quantity", 1) or 1
         received = r.get("received_amount_cents", 0) or 0
         total_amount = r.get("net_total_cents", quote_price * quantity) or 0
-        net_quantity = max(quantity - (r.get("returned_quantity", 0) or 0), 0)
-        profit = (quote_price - purchase_price) * net_quantity
-        shipped = r.get("status") in ("已出库", "已收款", "已全退")
+        basis, profit, net_quantity, cost = _statement_margin(r)
         merged_remark = " | ".join(filter(None, [r.get("batch_remark", "") or "", r.get("remark", "") or ""]))
 
         row_data = [
             r.get("quote_date", ""), r.get("series", ""), r.get("cpu", ""),
             quantity, excel_yuan(purchase_price), excel_yuan(quote_price),
-            excel_yuan(total_amount), excel_yuan(profit), r.get("status", ""),
+            excel_yuan(total_amount), excel_yuan(profit) if profit is not None else basis, r["status"],
             excel_yuan(received), _statement_due(r, total_amount, received, excel_yuan),
-            merged_remark,
+            merged_remark, r["returned_quantity"], net_quantity,
+            excel_yuan(cost) if net_quantity is not None else None, basis, r["id"],
         ]
         for col_idx, val in enumerate(row_data, 1):
             cell = ws.cell(row=row_idx, column=col_idx, value=val)
@@ -769,29 +786,33 @@ def export_statement_to_excel(records, customer_name, current="", period=""):
             if row_idx % 2 == 0:
                 cell.fill = alt_fill
 
-        if shipped:
-            total_cost += purchase_price * net_quantity
+        if net_quantity is not None:
+            total_cost = total_cost + cost if total_cost is not None and cost is not None else None
+            total_quantity += quantity
+            total_returned += r["returned_quantity"]
             total_sale += total_amount
             total_received += received
 
     summary_row = len(records) + 2
     summary_data = [
-        "出库合计", "", "", "",
-        excel_yuan(total_cost), "", excel_yuan(total_sale),
-        excel_yuan(total_sale - total_cost), "",
+        "出库合计", "", "", total_quantity,
+        "", "", excel_yuan(total_sale),
+        excel_yuan(total_sale - total_cost) if total_cost is not None else "待核对", "",
         excel_yuan(total_received), excel_yuan(total_sale - total_received), "",
+        total_returned, total_quantity - total_returned, excel_yuan(total_cost),
+        "实际" if total_cost is not None else "待核对", "",
     ]
     for col_idx, val in enumerate(summary_data, 1):
         cell = ws.cell(row=summary_row, column=col_idx, value=val)
         cell.font = Font(bold=True, size=10)
         cell.border = thin_border
 
-    col_widths = [12, 16, 14, 8, 24, 24, 24, 24, 10, 24, 24, 20]
+    col_widths = [12, 16, 14, 12, 24, 24, 24, 24, 10, 24, 24, 20, 12, 14, 24, 12, 12]
     for i, w in enumerate(col_widths, 1):
         ws.column_dimensions[chr(64 + i)].width = w
 
     for n, text in enumerate((customer_name, period, current), summary_row + 2):
-        ws.merge_cells(start_row=n, start_column=1, end_row=n, end_column=12)
+        ws.merge_cells(start_row=n, start_column=1, end_row=n, end_column=len(headers))
         ws.cell(n, 1, text)
     ws.freeze_panes = "A2"
     return save_workbook_atomically(wb, output_path)
