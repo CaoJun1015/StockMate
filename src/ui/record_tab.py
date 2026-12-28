@@ -511,6 +511,9 @@ class RecordTab(QWidget):
             QMessageBox.warning(self, "提示", f"当前状态为「{status}」，只有「待确认」或「已报价」状态的订单可以出库")
             return
 
+        if quote.get("quote_price_cents") == 0:
+            QMessageBox.warning(self, "尚未出库", "当前不支持零价出库。请核对原报价，确认实际售价后再办理。")
+            return
         if quote.get("customer_archived_at"):
             QMessageBox.warning(self, "客户已归档", f"请到客户管理恢复原客户 #{quote['customer_id']}，再重新确认出库。")
             return
@@ -620,32 +623,28 @@ class RecordTab(QWidget):
                 restock_allocations=data.get("restock_allocations"),
             )
         operation_id = uuid4().hex
+
+        def submit(data, preview):
+            submit_document(dialog, self.return_service.return_sale,
+                quote_id, **dialog.funds_args,
+                quantity=data["quantity"], operation_id=operation_id, return_date=data["date"],
+                restock=data["restock"], reason=data["reason"], refund_account_id=data["account_id"],
+                cash_refund_cents=yuan_to_cents(data["refund"], strict=True),
+                restock_allocations=data.get("restock_allocations"),
+            )
+
         dialog = ReturnDialog(
             "销售退货",
             self,
+            db_path=self.return_service.db_path, submit=submit,
             max_quantity=net_returnable,
             allow_restock=True,
             allocations=allocations,
             original_quantity=quote.get("quote_quantity", 1),
+            source_date=quote.get("shipped_date"),
             preview_callback=preview_return,
         )
         if not dialog.exec():
-            return
-        data = dialog.get_data()
-        try:
-            submit_document(self, self.return_service.return_sale,
-                quote_id, **dialog.funds_args,
-                quantity=data["quantity"],
-                operation_id=operation_id,
-                return_date=data["date"],
-                restock=data["restock"],
-                reason=data["reason"],
-                refund_account_id=data["account_id"],
-                cash_refund_cents=yuan_to_cents(data["refund"]),
-                restock_allocations=data.get("restock_allocations"),
-            )
-        except ServiceError as exc:
-            error_dialog(self, "销售退货失败", str(exc), diagnostics.handled(exc))
             return
         QMessageBox.information(self, "成功", "销售退货已记录")
         refresh_saved_document(self, self.main.refresh_after_write)

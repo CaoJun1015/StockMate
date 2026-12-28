@@ -117,6 +117,7 @@ class ShipmentDialog(DraftDialog):
         self.shipped_date_edit = QDateEdit()
         self.shipped_date_edit.setDate(QDate.currentDate())
         self.shipped_date_edit.setCalendarPopup(True)
+        self.shipped_date_edit.dateChanged.connect(self._update_allocation_summary)
         layout.addRow("出库日期:", self.shipped_date_edit)
         layout.addRow("分配提示:", self.remaining_label)
 
@@ -180,10 +181,17 @@ class ShipmentDialog(DraftDialog):
         quantity = self.quote.get("quote_quantity", 1) or 1
         assigned = sum(spin.value() for _, spin, _ in self.allocation_rows)
         remaining = quantity - assigned
-        self.remaining_label.setText(
+        text = (
             f"已分配 {assigned} / {quantity} 台；待分配 {max(remaining, 0)} 台"
             if remaining >= 0 else f"已超分配 {-remaining} 台，请调整批次数量"
         )
+        day = self.shipped_date_edit.date().toString("yyyy-MM-dd")
+        later = [f"#{b['id']}（{b['date']}）" for b, spin, _ in self.allocation_rows
+                 if spin.value() and (b.get("date") or "") > day]
+        if later:
+            text += "\n出库日早于所选批次入库日，请核对业务日期和月份：" + "、".join(later)
+        self.remaining_label.setWordWrap(True)
+        self.remaining_label.setText(text)
 
     def _consume_paste_input(self):
         if self._consume_scans(self.paste_edit.toPlainText()):
@@ -251,6 +259,10 @@ class ShipmentDialog(DraftDialog):
         if sum(item["quantity"] for item in self._allocations()) != quantity:
             QMessageBox.warning(self, "提示", f"批次分配合计必须等于 {quantity} 台")
             return
+        for batch, spin, _ in self.allocation_rows:
+            if spin.value() and batch["purchase_price_cents"] == 0:
+                self.scan_summary.setText(f"批次 #{batch['id']} 成本为零，暂不支持出库，请核对原采购记录。")
+                return
         self.accept()
 
     def _allocations(self):

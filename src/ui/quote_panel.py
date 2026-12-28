@@ -17,6 +17,7 @@ from src import diagnostics
 from src.ui.document_submission import guarded_action, refresh_saved_document, submit_document
 from src.ui.diagnostic_dialog import tracked, refreshed, error_dialog
 from src.models.queries import (
+    get_batch_detail,
     get_quote_detail,
     get_batch_remaining,
     get_customer_default_tax_rate,
@@ -359,7 +360,8 @@ class QuotePanel(QWidget):
             if not saved:
                 return
             from src.ui.workflow import after_receipt
-            again, supplier_id = after_receipt(self, saved)
+            batch_id, paid, product_id = saved
+            again, supplier_id = after_receipt(self, (batch_id, paid))
             if not again:
                 return
 
@@ -379,7 +381,7 @@ class QuotePanel(QWidget):
                     return False
             dlg.saved_batch = submit_document(self, self.inventory_service.receive_batch,
                 request_key=request_key, **funds,
-                product_id=product_id,
+                product_id=data["product_id"],
                 purchase_price_cents=yuan_to_cents(data["price"], strict=True),
                 quantity=data["quantity"], date=data["date"], remark=data["remark"],
                 supplier_id=data["supplier_id"], supplier_name=data["supplier_name"],
@@ -388,8 +390,7 @@ class QuotePanel(QWidget):
                 account_id=data["account_id"],
             )
 
-        dlg = BatchDialog(self, db_path=self.inventory_service.db_path, submit=submit)
-        dlg.setWindowTitle(f"新增库存批次 · 机型 #{product_id}")
+        dlg = BatchDialog(self, db_path=self.inventory_service.db_path, submit=submit, product_id=product_id)
         if supplier_id is not None:
             index = dlg.supplier_combo.findData(supplier_id)
             if index < 0:
@@ -398,7 +399,7 @@ class QuotePanel(QWidget):
             dlg.supplier_combo.setCurrentIndex(index)
         if dlg.exec():
             refresh_saved_document(self, self.window().refresh_after_write)
-            return dlg.saved_batch, dlg.settlement_combo.currentData() == "paid"
+            return dlg.saved_batch, dlg.settlement_combo.currentData() == "paid", dlg.product_combo.currentData()
 
     @tracked("purchase_return", query=False)
     @guarded_action
@@ -412,32 +413,32 @@ class QuotePanel(QWidget):
         if not item:
             return
         batch_id = item.data(Qt.ItemDataRole.UserRole)
-        remaining_item = self.batch_table.item(row, 2)
-        try:
-            remaining = int(remaining_item.text()) if remaining_item else 1
-        except ValueError:
-            remaining = 1
+        batch = get_batch_detail(batch_id, self.return_service.db_path)
+        if not batch or batch["remaining"] <= 0:
+            QMessageBox.warning(self, "无法退供", "批次不可用或已无可退库存，请刷新批次列表。")
+            return
+        if batch["supplier_id"] is None:
+            QMessageBox.warning(self, "无法退供", f"批次 #{batch_id} 入库时未指定供应商，无法办理采购退货。")
+            return
         operation_id = uuid4().hex
+
+        def details(data):
+            refund = yuan_to_cents(data["refund"], strict=True)
+            return dict(quantity=data["quantity"], return_date=data["date"],
+                        cash_refund_cents=refund, refund_account_id=data["account_id"] if refund else None)
+
+        def submit(data, preview):
+            submit_document(dialog, self.return_service.return_purchase, batch_id, operation_id=operation_id,
+                            reason=data["reason"], expected_preview=preview, **details(data))
+
         dialog = ReturnDialog(
-            "采购退货",
+            f"采购退货 · 批次 #{batch_id} · 供应商 #{batch['supplier_id']}",
             self,
-            max_quantity=max(1, remaining),
-            allow_restock=False,
+            db_path=self.return_service.db_path, max_quantity=batch["remaining"],
+            source_date=batch["date"], submit=submit,
+            preview_callback=lambda data: self.return_service.preview_purchase_return(batch_id, **details(data)),
         )
         if not dialog.exec():
-            return
-        data = dialog.get_data()
-        try:
-            submit_document(self, self.return_service.return_purchase,
-                batch_id,
-                operation_id=operation_id, quantity=data["quantity"],
-                return_date=data["date"],
-                reason=data["reason"],
-                refund_account_id=data["account_id"],
-                cash_refund_cents=yuan_to_cents(data["refund"]),
-            )
-        except ServiceError as exc:
-            error_dialog(self, "采购退货失败", str(exc), diagnostics.handled(exc))
             return
         QMessageBox.information(self, "成功", "采购退货已记录")
         refresh_saved_document(self, self.window().refresh_after_write)

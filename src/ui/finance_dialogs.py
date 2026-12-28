@@ -33,7 +33,7 @@ from src.models.finance_queries import (
     list_financial_accounts,
 )
 from src.models.inventory_repository import normalize_sn_list
-from src.models.queries import list_customers, list_suppliers
+from src.models.queries import list_customers, list_products, list_suppliers
 from src.services.finance_service import DEFAULT_ACCOUNT_NAMES
 from src.services.exceptions import ServiceError
 from src.utils.money import format_yuan
@@ -75,7 +75,7 @@ SUPPLIER_NAME_ROLE = Qt.ItemDataRole.UserRole + 1
 
 
 class BatchDialog(DraftDialog):
-    def __init__(self, parent=None, *, db_path=None, submit=None):
+    def __init__(self, parent=None, *, db_path=None, submit=None, product_id=None):
         super().__init__(parent)
         self.db_path = db_path
         self._submit = submit
@@ -85,6 +85,21 @@ class BatchDialog(DraftDialog):
         self.setWindowTitle("新增库存批次")
         self.setMinimumWidth(420)
         layout = QFormLayout(self)
+        self.product_combo = None
+        if product_id is not None:
+            self.product_combo = QComboBox()
+            for product in list_products(db_path=db_path):
+                description = " ".join(product[k] for k in ("series", "cpu", "ram", "storage", "gpu", "screen")
+                                       if product[k])
+                self.product_combo.addItem(f"#{product['id']}　{description}", product["id"])
+            self.product_combo.setCurrentIndex(self.product_combo.findData(product_id))
+            self.product_combo.setPlaceholderText("原机型已不可用，请重新选择")
+            layout.addRow("入库机型：", self.product_combo)
+            self.product_hint = QLabel()
+            layout.addRow(self.product_hint)
+            self.product_combo.currentIndexChanged.connect(lambda: self.product_hint.setText(
+                "已切换入库机型，请核对进价、数量和序列号。"
+                if self.product_combo.currentData() != product_id else ""))
         self.price_spin = _money_spin()
         self.price_spin.setValue(0)
         self.quantity_spin = QSpinBox()
@@ -180,6 +195,9 @@ class BatchDialog(DraftDialog):
 
     def _update_supplier_hint(self):
         name = self.supplier_combo.currentText().strip()
+        if not name and self.settlement_combo.currentData() == "paid":
+            self.supplier_hint.setText("不填供应商可现付入库，但此批次将无法办理采购退货。")
+            return
         known = any(self.supplier_combo.itemData(i, SUPPLIER_NAME_ROLE) == name
                     for i in range(self.supplier_combo.count()))
         self.supplier_hint.setText("保存时将新增供应商（以提交校验为准）" if name and not known else "")
@@ -187,10 +205,19 @@ class BatchDialog(DraftDialog):
     def _sync_account(self):
         paid = self.settlement_combo.currentData() == "paid"
         self.account_combo.setEnabled(paid)
+        self._update_supplier_hint()
 
     def _accept(self):
         if not self.price_spin.check():
             return
+        if self.product_combo is not None:
+            if self.product_combo.currentData() is None:
+                QMessageBox.warning(self, "尚未入库", "请先选择有效的入库机型。")
+                return
+            if not self.price_spin.value():
+                QMessageBox.warning(self, "尚未入库", "目前不支持零成本入库，请核对实际采购单价。")
+                self.price_spin.setFocus()
+                return
         if not self._check_sns():
             self.sn_edit.setFocus()
             return
@@ -257,6 +284,7 @@ class BatchDialog(DraftDialog):
             selection = None
         supplier_id = selection[0] if selection else None
         return {
+            "product_id": self.product_combo.currentData() if self.product_combo is not None else None,
             "price": self.price_spin.value(),
             "quantity": self.quantity_spin.value(),
             "date": self.date_edit.date().toString("yyyy-MM-dd"),
@@ -472,19 +500,28 @@ class AdjustmentDialog(AmountDialog):
 class ReturnDialog(DraftDialog):
     def __init__(self, title: str, parent=None, *, max_quantity=1, db_path=None,
                  allow_restock=False, allocations=None, original_quantity=None,
-                 preview_callback=None):
+                 preview_callback=None, source_date=None, submit=None):
         super().__init__(parent)
         self.setWindowTitle(title)
         self.db_path = db_path
         self.preview_callback = preview_callback
+        self._submit = submit
+        self._saving = self._saved = False
+        self._purchase = not allow_restock
+        self.setMinimumWidth(480 if self._purchase else 760)
+        self._preview_result = None
         layout = QFormLayout(self)
         total_allocated = sum(item.get("quantity", 0) for item in allocations or [])
         already_returned = sum(item.get("returned_quantity", 0) for item in allocations or [])
         net_returnable = max(total_allocated - already_returned, 0)
         original_quantity = original_quantity if original_quantity is not None else total_allocated
-        self.return_summary = QLabel(
-            f"原出库 {original_quantity} 台｜累计已退 {already_returned} 台｜净可退 {net_returnable} 台"
-        )
+        if self._purchase:
+            net_returnable = max_quantity
+            self.return_summary = QLabel(f"当前可退 {max_quantity} 台，按原批次采购单价计算")
+        else:
+            self.return_summary = QLabel(
+                f"原出库 {original_quantity} 台｜累计已退 {already_returned} 台｜净可退 {net_returnable} 台"
+            )
         layout.addRow(self.return_summary)
         self.quantity_spin = QSpinBox()
         self.quantity_spin.setRange(1, max(1, min(max_quantity, net_returnable)))
@@ -503,6 +540,20 @@ class ReturnDialog(DraftDialog):
         self.reason_edit = QLineEdit()
         layout.addRow("退货数量：", self.quantity_spin)
         layout.addRow("日期：", self.date_edit)
+        if source_date:
+            self.date_hint = QLabel()
+            self.date_hint.setTextFormat(Qt.TextFormat.PlainText)
+            layout.addRow(self.date_hint)
+
+            def show_source_date(day):
+                label = "入库" if self._purchase else "出库"
+                text = f"原{label}日 {source_date}"
+                if day.toString("yyyy-MM-dd") < source_date:
+                    text += f"　退货早于{label}，请核对业务日期和月份。"
+                self.date_hint.setText(text)
+
+            self.date_edit.dateChanged.connect(show_source_date)
+            show_source_date(self.date_edit.date())
         layout.addRow(self.restock_check)
         layout.addRow("实际退款：", self.refund_spin)
         layout.addRow("退款账户：", self.account_combo)
@@ -518,6 +569,7 @@ class ReturnDialog(DraftDialog):
                 ["原批次", "原出库", "已退货", "剩余可退", "本次数量", "退货SN"]
             )
             self.allocation_table.horizontalHeader().setStretchLastSection(True)
+            self.allocation_table.setMinimumHeight(min(230, 76 + len(allocations) * 36))
             for row, allocation in enumerate(allocations):
                 available = allocation.get(
                     "returnable_quantity", max(allocation["quantity"] - allocation.get("returned_quantity", 0), 0)
@@ -537,6 +589,15 @@ class ReturnDialog(DraftDialog):
             layout.addRow("原出库分配：", self.allocation_table)
         self.preview_label = QLabel("预览不会写入数据库；提交时仍会重新校验。")
         self.preview_label.setWordWrap(True)
+        self.preview_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.preview_label.setMinimumHeight(4 * self.preview_label.fontMetrics().lineSpacing())
+        for signal in (self.quantity_spin.valueChanged, self.date_edit.dateChanged,
+                       self.refund_spin.textChanged, self.account_combo.currentIndexChanged,
+                       self.restock_check.toggled):
+            signal.connect(self._invalidate_preview)
+        for _, spin, edit in self.allocation_rows:
+            spin.valueChanged.connect(self._invalidate_preview)
+            edit.textChanged.connect(self._invalidate_preview)
         preview_button = QPushButton("预览退货影响")
         preview_button.setAutoDefault(False)
         preview_button.clicked.connect(self._preview)
@@ -554,8 +615,23 @@ class ReturnDialog(DraftDialog):
             self.auto_sn_edit.returnPressed.connect(self._complete_return_scan)
             for _, _, edit in self.allocation_rows:
                 edit.returnPressed.connect(lambda e=edit: e.insert(","))
+        else:
+            guard_inputs(self)
+
+    def _invalidate_preview(self):
+        self._preview_result = None
+        self.preview_label.setText("请重新预览退货影响。")
 
     def _accept(self):
+        if self._saving or self._saved:
+            return
+        self._saving = True
+        try:
+            self._confirm()
+        finally:
+            self._saving = False
+
+    def _confirm(self):
         if not self.refund_spin.check():
             return
         if self.refund_spin.value() > 0 and self.account_combo.currentData() is None:
@@ -582,10 +658,14 @@ class ReturnDialog(DraftDialog):
                 if sns and len(sns) != item["quantity"]:
                     QMessageBox.warning(self, "提示", "填写SN后数量必须与对应批次退货数量一致")
                     return
+        prior = self._preview_result
         if not self._preview():
             return
+        if prior is not None and prior != self._preview_result:
+            self.preview_label.setText("预览已变化，请核对后再次确认。\n" + self.preview_label.text())
+            return
         self.funds_args = {}
-        if self.preview_callback and self.refund_spin.value() > 0:
+        if not self._purchase and self.preview_callback and self.refund_spin.value() > 0:
             from src.services.funds import preview_funds
             from src.ui.payment_flow import check_spending
             from src.utils.money import yuan_to_cents
@@ -598,7 +678,18 @@ class ReturnDialog(DraftDialog):
             except ServiceError as exc:
                 QMessageBox.warning(self, "退款预览失败", str(exc))
                 return
-        _remember_account(self.account_combo)
+        if self._submit:
+            try:
+                self._submit(self.get_data(), self._preview_result)
+            except ServiceError as exc:
+                self.preview_label.setText(str(exc))
+                diagnostics.handled(exc)
+                return
+        self._saved = True
+        try:
+            _remember_account(self.account_combo)
+        except Exception:
+            logging.getLogger(__name__).exception("退货确认后账户偏好保存失败")
         self.accept()
 
     def _complete_return_scan(self):
@@ -659,6 +750,15 @@ class ReturnDialog(DraftDialog):
         except Exception as exc:
             self.preview_label.setText(f"无法预览：{exc}")
             return False
+        self._preview_result = preview
+        if self._purchase:
+            self.preview_label.setText(
+                f"退供 {preview['quantity']} 台，退货金额 {format_yuan(preview['amount_cents'])}\n"
+                f"最多可收回 {format_yuan(preview['refund_limit_cents'])}\n"
+                f"本次账户收回 {format_yuan(preview['cash_refund_cents'])}，"
+                f"本次转为预付 {format_yuan(preview['refund_limit_cents'] - preview['cash_refund_cents'])}"
+            )
+            return True
         batch_text = "；".join(
             f"批次#{item['batch_id']} 回库 {item['return_quantity']} 台"
             for item in preview["selected"]

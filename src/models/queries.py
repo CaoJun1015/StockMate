@@ -334,6 +334,7 @@ def get_quote_detail(quote_id: int, db_path=None) -> dict | None:
         row = conn.execute(
             """
             SELECT q.id,q.batch_id,q.customer_id,q.quote_price_cents,
+                   (SELECT shipped_date FROM shipment_snapshots WHERE quote_id=q.id) AS shipped_date,
                    q.quote_quantity,q.quote_date,q.remark,q.paid,q.status,
                    q.received_amount_cents,q.sn_list,
                    q.tax_rate,q.purchase_tax_inclusive,q.quote_tax_inclusive,

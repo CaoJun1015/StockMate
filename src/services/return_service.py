@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from contextlib import closing
+
 from src.services.party_service import require_active_party
 from src.services.posting_guard import (
     adjust_supplier_balance, check_customer_settlements, check_supplier_settlements, verify_postings,
 )
-from src.models.connection import connect, transaction
+from src.models.connection import connect, pause_business_writes, transaction
 from src.models.inventory_repository import (
     apply_inventory_delta,
+    inventory_balance,
     insert_inventory_movement,
     list_shipment_allocations,
     normalize_sn_list,
@@ -46,6 +49,7 @@ from src.services.exceptions import (
     ValidationError,
 )
 from src.services.ledger_posting_service import LedgerPostingService
+from src.utils.money import format_yuan
 
 
 class ReturnService:
@@ -86,10 +90,10 @@ class ReturnService:
         conn,
         batch_id: int,
         amount_cents: int,
+        rows: list[dict],
     ) -> list[dict[str, int]]:
         remaining = amount_cents
         released_sources: list[dict[str, int]] = []
-        rows = list_supplier_allocations_for_release(conn, batch_id)
         for row in rows:
             released = min(remaining, row["allocated_cents"])
             if released:
@@ -143,8 +147,8 @@ class ReturnService:
     ) -> dict:
         """Calculate and validate a sale return without changing the database."""
         self._validate_quantity(quantity)
-        if cash_refund_cents < 0:
-            raise ValidationError("退款金额不能为负数")
+        if type(cash_refund_cents) is not int or cash_refund_cents < 0:
+            raise ValidationError("退款金额必须为非负整数分")
         quote = get_active_entity(conn, "quotes", quote_id)
         snapshot = get_shipment_snapshot(conn, quote_id)
         if not quote or not snapshot:
@@ -440,6 +444,46 @@ class ReturnService:
             check_customer_settlements(conn, customer_id, after_write=True)
             return return_id
 
+    def _prepare_purchase_return(self, conn, batch_id, quantity, return_date, cash_refund_cents, refund_account_id):
+        self._validate_quantity(quantity)
+        batch = get_active_entity(conn, "batches", batch_id)
+        if not batch:
+            raise NotFoundError("供应商采购批次不存在")
+        if batch["supplier_id"] is None:
+            raise NotFoundError("此批次入库时未指定供应商，无法办理采购退货。")
+        require_active_party(conn, False, batch["supplier_id"])
+        check_supplier_settlements(conn, batch["supplier_id"])
+        remaining = inventory_balance(conn, batch_id)
+        if remaining != batch["remaining"]:
+            message = f"批次 #{batch_id} 剩余数量与库存流水不一致，请先核对。本次未保存。"
+            pause_business_writes(conn, message)
+            raise DataConflictError(message)
+        if quantity > remaining:
+            raise InsufficientStockError("采购退货数量超过当前可用库存")
+        amount = batch["purchase_price_cents"] * quantity
+        if not amount:
+            raise ValidationError("此批次采购成本为零，暂不支持采购退货，请核对原采购记录。")
+        if type(cash_refund_cents) is not int or cash_refund_cents < 0:
+            raise ValidationError("供应商退款金额必须为非负整数分")
+        paid = min(amount, max(supplier_batch_allocated_cents(conn, batch_id), 0))
+        if cash_refund_cents > paid:
+            raise ValidationError(f"资金账户退款不能超过本次退货的已付款部分，上限 {format_yuan(paid)}")
+        if cash_refund_cents:
+            if refund_account_id is None:
+                raise ValidationError("供应商退款必须选择资金账户")
+            impact_for(conn, refund_account_id, cash_refund_cents)
+        return dict(batch=batch, quantity=quantity, return_date=return_date, amount_cents=amount, refund_limit_cents=paid,
+                    cash_refund_cents=cash_refund_cents, refund_account_id=refund_account_id,
+                    sources=list_supplier_allocations_for_release(conn, batch_id))
+
+    def preview_purchase_return(self, batch_id, *, quantity, return_date,
+                                cash_refund_cents=0, refund_account_id=None):
+        with closing(connect(self.db_path, read_only=True)) as conn:
+            conn.execute("BEGIN")
+            LedgerPostingService.require_enabled(conn, return_date)
+            return self._prepare_purchase_return(conn, batch_id, quantity, return_date,
+                                                 cash_refund_cents, refund_account_id)
+
     def return_purchase(
         self,
         batch_id: int,
@@ -450,6 +494,7 @@ class ReturnService:
         refund_account_id: int | None = None,
         cash_refund_cents: int = 0,
         operation_id: str | None = None,
+        expected_preview=None,
     ) -> int:
         self._validate_quantity(quantity)
         if not reason.strip():
@@ -461,32 +506,17 @@ class ReturnService:
                 refund_account_id=refund_account_id, cash_refund_cents=cash_refund_cents)
             if request.previous:
                 raise DataConflictError(f"此采购退货单已提交，原退货记录 #{request.previous['purchase_return_id']}")
-            batch = get_active_entity(conn, "batches", batch_id)
-            if not batch or batch["supplier_id"] is None:
-                raise NotFoundError("供应商采购批次不存在")
-            require_active_party(conn, False, batch["supplier_id"])
-            check_supplier_settlements(conn, batch["supplier_id"])
-            if quantity > batch["remaining"]:
-                raise InsufficientStockError("采购退货数量超过当前可用库存")
-            amount_cents = batch["purchase_price_cents"] * quantity
-            if cash_refund_cents < 0 or cash_refund_cents > amount_cents:
-                raise ValidationError("供应商退款必须在本次采购退货金额范围内")
-            paid_portion = min(
-                amount_cents,
-                max(supplier_batch_allocated_cents(conn, batch_id), 0),
-            )
-            if cash_refund_cents > paid_portion:
-                raise ValidationError("资金账户退款不能超过本次退货的已付款部分")
-            if cash_refund_cents:
-                if refund_account_id is None:
-                    raise ValidationError("供应商退款必须选择资金账户")
-                impact_for(conn, refund_account_id, cash_refund_cents)
+            preview = self._prepare_purchase_return(conn, batch_id, quantity, return_date,
+                                                    cash_refund_cents, refund_account_id)
+            if expected_preview is not None and expected_preview != preview:
+                raise DataConflictError("采购退货预览已变化，本次未保存，请重新核对。")
+            batch, amount_cents = preview["batch"], preview["amount_cents"]
             if not apply_inventory_delta(
                 conn, batch_id=batch_id, quantity_delta=-quantity
             ):
                 raise InsufficientStockError("采购退货数量超过当前可用库存")
             released_sources = self._unallocate_supplier_payments(
-                conn, batch_id, amount_cents
+                conn, batch_id, amount_cents, preview["sources"]
             )
             adjust_supplier_balance(
                 conn, batch["supplier_id"], -amount_cents + cash_refund_cents

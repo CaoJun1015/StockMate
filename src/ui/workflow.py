@@ -59,7 +59,8 @@ def after_receipt(panel, saved):
             actions.append("登记付款")
         actions.append("查看应付")
     label = "现付" if paid else "赊购"
-    choice = saved_choice(panel,"入库完成",f"批次 #{number}　已入库 {data['quantity']} 台 · {label}\n"
+    choice = saved_choice(panel,"入库完成",f"机型 #{data['product_id']}　{data['model']['series']}\n"
+                          f"批次 #{number}　已入库 {data['quantity']} 台 · {label}\n"
                           f"本批次待付 {format_yuan(data['due'], decimals=2)}",actions)
     if choice == "登记付款":
         panel.window().finance_tab._pay(owner)

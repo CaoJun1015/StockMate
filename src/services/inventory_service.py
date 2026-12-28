@@ -194,6 +194,8 @@ class InventoryService:
             if request.previous:
                 return request.previous["batch_id"]
             LedgerPostingService.require_enabled(conn, date)
+            if purchase_price_cents == 0:
+                raise ValidationError("目前不支持零成本入库，请核对实际采购单价。")
             if not get_active_entity(conn, "products", product_id):
                 raise NotFoundError("机型不存在或已删除")
             account = None
@@ -394,6 +396,8 @@ class InventoryService:
                     f"当前状态“{quote['status']}”不允许出库"
                 )
             require_active_party(conn, True, quote["customer_id"])
+            if quote["quote_price_cents"] == 0:
+                raise ValidationError("目前不支持零价出库，请核对原报价。")
             check_customer_settlements(conn, quote["customer_id"])
             quantity = quote["quote_quantity"]
             anchor_batch = get_active_entity(conn, "batches", quote["batch_id"])
@@ -432,6 +436,8 @@ class InventoryService:
                     raise NotFoundError(f"批次#{batch_id}不存在或已删除")
                 if batch["product_id"] != anchor_batch["product_id"]:
                     raise ValidationError("不能跨机型分配出库批次")
+                if batch["purchase_price_cents"] == 0:
+                    raise ValidationError(f"批次 #{batch_id} 成本为零，暂不支持出库，请核对原采购记录。")
                 item_sns = normalize_sn_list(item.get("sn_list", ""))
                 if item_sns and len(item_sns) != allocated_quantity:
                     raise ValidationError(
