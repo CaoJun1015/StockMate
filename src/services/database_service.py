@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from contextlib import closing, contextmanager, ExitStack
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
 from shutil import rmtree
 from typing import Callable
+from uuid import uuid4
+import json
 import os
 
 from src.diagnostics import phase
@@ -17,6 +19,7 @@ from src.models.connection import (
     create_backup, get_database_path, transaction, copy_database, connect,
     database_version_and_integrity, BackupInfo, DatabaseRestoreError, RestoreInfo,
     _allow_database_maintenance, restrict_database_writes, stop_after_failed_restore,
+    pending_restore_path, require_no_pending_restore,
 )
 from src.services.data_safety import SnapshotState, file_state, check_backup_file, previous_regular_backup
 from src.models.migrations import (
@@ -105,9 +108,11 @@ def _upgrade_after_trial(path):
 def inspect_database_startup(db_path=None, *, allow_upgrade=True) -> StartupAssessment:
     """Classify startup without opening a write connection to a current-schema database."""
     path = Path(db_path or get_database_path()).resolve()
-    stage = "数据库版本检查"
+    stage = "整库恢复状态检查"
     migration_backup = None
     try:
+        require_no_pending_restore(path)
+        stage = "数据库版本检查"
         version = check_supported_schema(path)
         if version != SCHEMA_VERSION:
             if not allow_upgrade:
@@ -161,6 +166,7 @@ class BackupStatus:
 def finish_normal_startup(assessment: StartupAssessment, status=None) -> str:
     if assessment.mode is not StartupMode.NORMAL:
         raise DatabaseRestoreError("业务库尚未通过启动对账")
+    require_no_pending_restore(assessment.path)
     note = "自动对账通过"
     if assessment.report and assessment.report.notices:
         note = f"对账有 {len(assessment.report.notices)} 条提示，请在每日核账中查看自动对账"
@@ -173,6 +179,7 @@ def initialize_database(
 ) -> tuple[bool, str]:
     path = Path(db_path or get_database_path())
     path = path.resolve()
+    require_no_pending_restore(path)
     version = check_supported_schema(path)
     if version is not None and version < SCHEMA_VERSION:
         result = _upgrade_after_trial(path)
@@ -261,6 +268,8 @@ def prepare_database_restore(backup_path, db_path=None, *, backup_format="sqlite
     """Validate a private snapshot before presenting any destructive confirmation."""
     source = Path(backup_path).expanduser().resolve()
     target = Path(db_path or get_database_path()).expanduser().resolve()
+    require_no_pending_restore(target)
+    require_no_pending_restore(source)
     if source == target or (source.is_file() and target.is_file() and source.samefile(target)):
         raise DatabaseRestoreError("备份文件不能与当前生产库相同")
     if not source.is_file():
@@ -311,6 +320,7 @@ def _verify_copy(original, copy):
 
 
 def require_unused_trial_target(target: Path) -> None:
+    require_no_pending_restore(target.resolve())
     traces = [target, target.with_name("source-confirmed-v1"), target.parent / "backup"]
     traces.extend(target.with_name(target.name + suffix) for suffix in ("-wal", "-shm", "-journal"))
     if any(os.path.lexists(path) for path in traces):
@@ -337,7 +347,7 @@ def create_trial_database(prepared: PreparedRestore, target: Path) -> None:
 
 
 class RestoreRollbackError(DatabaseRestoreError):
-    """The UI must exit without resuming business operations."""
+    """The restore outcome is not cleared. Exit without resuming operations."""
 
 
 @phase("restore")
@@ -346,6 +356,8 @@ def apply_database_restore(prepared: PreparedRestore, db_path=None) -> RestoreIn
     target = Path(db_path or get_database_path()).expanduser().resolve()
     with restrict_database_writes(target):
         try:
+            require_no_pending_restore(target)
+            require_no_pending_restore(prepared.source)
             return _apply_checked_restore(prepared, target)
         except RestoreRollbackError as exc:
             stop_after_failed_restore(target)
@@ -382,11 +394,60 @@ def _apply_checked_restore(prepared: PreparedRestore, target: Path) -> RestoreIn
         raise DatabaseRestoreError(str(exc), safety) from exc
     except Exception as exc:
         raise DatabaseRestoreError(f"恢复前备份失败，当前库未替换：{exc}", safety) from exc
+    # A single durable, exclusive marker spans both replacement and rollback.
+    # A crash in either phase must never turn into normal startup.
+    marker = pending_restore_path(target)
+    record = json.dumps({
+        "state": "unverified", "operation": uuid4().hex, "target": target.name,
+        "original": asdict(prepared.states[2]), "source": str(prepared.source),
+        "source_sha256": prepared.sha256, "staged": str(prepared.staged),
+        "candidate": asdict(prepared.states[1]),
+        "safety_backup": asdict(safety) if safety else None,
+    }, default=str, ensure_ascii=False).encode("utf-8")
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with marker.open("xb") as stream:
+            stream.write(record)
+            stream.flush()
+            os.fsync(stream.fileno())
+    except FileExistsError as exc:
+        raise RestoreRollbackError("已有未核实的整库恢复，本次未替换目标。", safety) from exc
+    except OSError as exc:
+        if os.path.lexists(marker):
+            raise RestoreRollbackError(f"恢复状态未能可靠保存，目标尚未替换。请保留 {marker}", safety) from exc
+        raise DatabaseRestoreError(f"无法记录恢复状态，目标尚未替换：{exc}", safety) from exc
+
+    def finish():
+        try:
+            if marker.read_bytes() != record:
+                raise OSError("恢复状态文件已变化")
+            marker.unlink()
+        except OSError as exc:
+            raise RestoreRollbackError(f"恢复状态未能确认解除，已停写。请保留 {marker}：{exc}", safety) from exc
+
+    try:
+        prepared.require_unchanged(target)
+        result = _replace_and_verify(prepared, target, safety, existed)
+    except RestoreRollbackError:
+        raise
+    except DatabaseRestoreError:
+        # Either no replacement occurred or the original was positively verified.
+        finish()
+        raise
+    except Exception as exc:
+        raise RestoreRollbackError(f"恢复状态无法确认，已停写。请保留 {marker}：{exc}", safety) from exc
+    except BaseException:
+        prepared.preserve_workspace()
+        raise
+    finish()
+    return result
+
+
+def _replace_and_verify(prepared, target, safety, existed):
     if not existed:
         # Only clean up files we actually created. Never claim an old WAL or a
         # database created by another process during the confirmation.
         try:
-            target.parent.mkdir(parents=True, exist_ok=True)
             if any(os.path.lexists(str(target) + suffix) for suffix in ("-wal", "-shm", "-journal")):
                 raise DatabaseRestoreError("目标位置存在数据库关联文件，已停止恢复")
             with target.open("xb") as created:
@@ -394,7 +455,7 @@ def _apply_checked_restore(prepared: PreparedRestore, target: Path) -> RestoreIn
         except OSError as exc:
             raise DatabaseRestoreError(f"无法独占创建恢复目标：{exc}") from exc
     try:
-        with _allow_database_maintenance(target):
+        with _allow_database_maintenance(target, restoring=True):
             copy_database(prepared.staged, target)
         _require_clean_database(target)
         _verify_copy(prepared.staged, target)
@@ -402,7 +463,7 @@ def _apply_checked_restore(prepared: PreparedRestore, target: Path) -> RestoreIn
         if safety:
             try:
                 check_backup_file(safety.path, safety.sha256)
-                with _allow_database_maintenance(target):
+                with _allow_database_maintenance(target, restoring=True):
                     copy_database(safety.path, target)
                 if database_version_and_integrity(target)[1] != "ok":
                     raise ValueError("安全备份回滚完整性检查失败")

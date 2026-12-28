@@ -54,6 +54,27 @@ class DatabaseWriteBlocked(PermissionError):
     """The desktop session has restricted writes to this database."""
 
 
+class PendingRestore(DatabaseWriteBlocked):
+    """This target may belong to an interrupted or failed replacement."""
+
+
+def pending_restore_path(target: Path) -> Path:
+    return target.with_name(target.name + ".restore-pending")
+
+
+def require_no_pending_restore(target: Path) -> None:
+    # Even a truncated, unreadable or dangling marker means "stop". Do not
+    # infer which shop is authoritative from a healthy SQLite file.
+    marker = pending_restore_path(target)
+    try:
+        marker.lstat()
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise PendingRestore(f"无法核实恢复状态，已停写。请保留现场：{marker}") from exc
+    raise PendingRestore(f"上次整库恢复尚未核实，已停写。请保留标记 {marker} 和备份目录 {target.parent / 'backup'}")
+
+
 _restricted_databases: Counter[Path] = Counter()
 _failed_restores: set[Path] = set()
 _write_lock = RLock()
@@ -104,6 +125,7 @@ def stop_after_failed_restore(path: Path) -> None:
         _failed_restores.add(path.resolve())
 
 _maintenance_target: ContextVar[Path | None] = ContextVar("maintenance_target", default=None)
+_restore_target: ContextVar[Path | None] = ContextVar("restore_target", default=None)
 
 
 @contextmanager
@@ -122,16 +144,21 @@ def restrict_database_writes(db_path):
 
 
 @contextmanager
-def _allow_database_maintenance(db_path):
+def _allow_database_maintenance(db_path, *, restoring=False):
     """For verified repair and whole-database replacement services only."""
-    token = _maintenance_target.set(Path(db_path or get_database_path()).resolve())
+    target = Path(db_path or get_database_path()).resolve()
+    token = _maintenance_target.set(target)
+    restore = _restore_target.set(target if restoring else None)
     try:
         yield
     finally:
+        _restore_target.reset(restore)
         _maintenance_target.reset(token)
 
 
 def _require_database_write(target: Path, epoch=None) -> int:
+    if _restore_target.get() != target:
+        require_no_pending_restore(target)
     with _write_lock:
         if target in _failed_restores:
             raise DatabaseWriteBlocked("恢复与回滚均失败，已停止该库写入，请保留现场并退出")
@@ -151,6 +178,11 @@ def connect(db_path: str | os.PathLike[str] | None = None, *, read_only: bool = 
         maintenance = _maintenance_target.get() == path
 
         def allowed():
+            if _restore_target.get() != path:
+                try:
+                    require_no_pending_restore(path)
+                except PendingRestore:
+                    return False
             with _write_lock:
                 return (path not in _failed_restores and epoch == _write_epochs[path]
                         and (not maintenance or _maintenance_target.get() == path))

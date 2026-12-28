@@ -8,7 +8,10 @@ from uuid import uuid4
 from PyQt6.QtWidgets import QFileDialog, QInputDialog, QMessageBox
 
 from src import diagnostics
-from src.models.connection import connect, copy_database, get_app_path, get_database_path, database_version_and_integrity, file_sha256
+from src.models.connection import (
+    connect, copy_database, get_app_path, get_database_path, database_version_and_integrity, file_sha256,
+    require_no_pending_restore,
+)
 from src.models.migrations import NewerDatabaseError, check_supported_schema
 from src.models.schema import SCHEMA_VERSION
 from src.services.data_safety import candidate_paths
@@ -77,6 +80,7 @@ def select_trial_backup():
 
 def select_source():
     target = get_database_path()
+    require_no_pending_restore(target.resolve())
     marker = target.with_name("source-confirmed-v1")
     frozen = getattr(sys, "frozen", False)
     confirmed = frozen and marker.is_file() and target.is_file()
@@ -106,6 +110,7 @@ def select_source():
             source = Path(filename).resolve()
         keep_standard = signature is not None and (source == target or choice == "首次使用，创建空库")
         if source and source != target:
+            require_no_pending_restore(source.resolve())
             check_supported_schema(source)
             check_supported_schema(target)
             backup = target.parent / "backup" / f"legacy_{uuid4().hex}.db"

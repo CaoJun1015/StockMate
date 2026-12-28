@@ -12,7 +12,7 @@ from PyQt6.QtWidgets import (
 )
 
 from src import diagnostics
-from src.models.connection import DatabaseRestoreError, restrict_database_writes, get_database_path
+from src.models.connection import DatabaseRestoreError, PendingRestore, restrict_database_writes, get_database_path
 from src.models.database_overview import supplier_names
 from src.models.migrations import DatabaseMigrationError, NewerDatabaseError
 from src.models.startup_history import read_startup_history
@@ -85,7 +85,7 @@ def restore_backup_interactively(parent, file_path, db_path, *, backup_format="s
         safety = str(backup.path) if backup else "无已验证备份"
         if isinstance(exc, RestoreRollbackError):
             diagnostics.handled(exc)
-            QMessageBox.critical(parent, "回滚失败，程序将退出", f"{exc}\n安全备份：{safety}")
+            QMessageBox.critical(parent, "恢复状态未核实，程序将退出", f"{exc}\n安全备份：{safety}")
             return True
         error_dialog(parent, "恢复失败", f"{exc}\n\n安全备份：{safety}", diagnostics.handled(exc))
         return False
@@ -379,7 +379,10 @@ class StartupRecoveryWindow(QDialog):
         self.heading.setText(f"需要处理 · {assessment.failed_stage}未通过。已暂停业务，请导出诊断或预检备份。")
         error = assessment.error
         code = "UNEXPECTED_EXCEPTION"
-        if isinstance(error, NewerDatabaseError):
+        if isinstance(error, PendingRestore):
+            self.heading.setText("上次整库恢复尚未核实。已停止写入。请保留数据库、恢复标记和备份，导出诊断并联系支持。")
+            self.restore_button.hide()
+        elif isinstance(error, NewerDatabaseError):
             code = "DB_VERSION_NEWER"
             self.heading.setText("数据库由更高版本的程序使用。请安装支持该数据库的新版 StockMate，本版本不能写入或替换。")
             self.restore_button.hide()
@@ -387,6 +390,8 @@ class StartupRecoveryWindow(QDialog):
             code = "DB_MIGRATION_FAILED"
         self.error_id = diagnostics.handled(error, code) if error else None
         lines = [f"业务库 {self.db_path}", f"失败阶段 {assessment.failed_stage}", str(error)]
+        if isinstance(error, PendingRestore):
+            lines.append(f"备份目录 {self.db_path.parent / 'backup'}")
         backup = getattr(error, "backup", None) or getattr(error, "safety_backup", None) or assessment.migration_backup
         if backup:
             lines.append(f"安全备份 {backup.path}")
