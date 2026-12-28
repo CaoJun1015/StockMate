@@ -6,22 +6,27 @@ from PyQt6.QtCore import QEvent, QObject, Qt, QTimer
 from PyQt6.QtWidgets import QAbstractSpinBox, QComboBox, QLineEdit, QMessageBox, QPushButton
 
 
+def parse_money_text(text, *, allow_negative=False):
+    """Accept a plain amount or complete groups of three, without rounding."""
+    raw = text.strip()
+    number = r"(?:[0-9]{1,9}|[0-9]{1,3}(?:,[0-9]{3}){1,2})(?:\.[0-9]{1,2})?"
+    if not re.fullmatch(("-?" if allow_negative else "") + number, raw):
+        raise ValueError("金额整数最多 9 位，小数最多 2 位。可输入 2500.09 或 2,500.09，请核对分组和正负号。")
+    return Decimal(raw.replace(",", ""))
+
+
 class MoneyEdit(QLineEdit):
     def __init__(self, *, allow_negative=False):
         super().__init__("0")
         self.allow_negative = allow_negative
         self.setPlaceholderText("金额（元）")
-        self.setToolTip("以元为单位，最多两位小数")
+        self.setToolTip("金额以元为单位，例如 2500.09 或 2,500.09")
 
     def setValue(self, value):
         self.setText(str(value))
 
     def value(self):
-        raw = self.text().strip()
-        pattern = r"[0-9]{1,9}(?:\.[0-9]{1,2})?"
-        if not re.fullmatch(("-?" if self.allow_negative else "") + pattern, raw):
-            raise ValueError("金额整数部分最多 9 位，小数最多 2 位，请核对正负号。")
-        return Decimal(raw)
+        return parse_money_text(self.text(), allow_negative=self.allow_negative)
 
     def check(self, *, positive=False):
         try:

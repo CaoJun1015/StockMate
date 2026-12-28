@@ -1,8 +1,8 @@
 """Confirmation and receipts for customer receipts and supplier payments."""
-import re
 from uuid import uuid4
 
 from src.ui.controls import DraftDialog
+from src.ui.inputs import parse_money_text
 from PyQt6.QtCore import QDate, Qt
 from PyQt6.QtWidgets import (
     QComboBox, QDateEdit, QDialog, QFormLayout, QHBoxLayout, QHeaderView, QLineEdit,
@@ -27,10 +27,10 @@ def money(value):
 
 
 def parse_amount(text):
-    text = text.strip()
-    if not re.fullmatch(r"[0-9]{1,9}(?:\.[0-9]{1,2})?", text):
-        raise ValidationError("请输入正金额，整数部分最多 9 位，小数最多 2 位。")
-    amount = yuan_to_cents(text, strict=True)
+    try:
+        amount = yuan_to_cents(parse_money_text(text), strict=True)
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from exc
     if amount <= 0:
         raise ValidationError("金额必须大于零。")
     return amount
@@ -107,7 +107,7 @@ class PaymentDialog(DraftDialog):
         form = QFormLayout()
         layout.addLayout(form)
         self.amount = QLineEdit()
-        self.amount.setPlaceholderText("例如 1000.01")
+        self.amount.setPlaceholderText("例如 2500.09 或 2,500.09")
         self.account = QComboBox()
         for row in list_financial_accounts(db_path=service.db_path):
             self.account.addItem(row["name"], row["id"])
