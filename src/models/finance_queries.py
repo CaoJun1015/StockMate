@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from src.models.connection import connect
+from src.models.connection import connect, read_snapshot
 from src.models.inventory_repository import duplicate_active_shipped_sns, normalize_sn_list
 
 def get_finance_setup_state(db_path=None) -> dict:
@@ -52,9 +52,9 @@ def list_financial_accounts(
     *,
     include_inactive: bool = False,
     db_path=None,
+    conn=None,
 ) -> list[dict]:
-    conn = connect(db_path, read_only=True)
-    try:
+    with read_snapshot(db_path, conn=conn) as conn:
         active = "" if include_inactive else "AND a.is_active=1"
         return [
             dict(row)
@@ -70,8 +70,6 @@ def list_financial_accounts(
                 """
             ).fetchall()
         ]
-    finally:
-        conn.close()
 
 
 def list_account_transactions(
@@ -79,9 +77,9 @@ def list_account_transactions(
     date_from: str,
     date_to: str,
     db_path=None,
+    conn=None,
 ) -> list[dict]:
-    conn = connect(db_path, read_only=True)
-    try:
+    with read_snapshot(db_path, conn=conn) as conn:
         return [
             dict(row)
             for row in conn.execute(
@@ -102,8 +100,6 @@ def list_account_transactions(
                 (date_from, date_to),
             ).fetchall()
         ]
-    finally:
-        conn.close()
 
 
 def list_finance_categories(
@@ -138,13 +134,13 @@ def get_finance_dashboard(
     date_from: str | None = None,
     date_to: str | None = None,
     db_path=None,
+    *,
+    conn=None,
 ) -> dict:
     today = date.today()
     date_from = date_from or today.replace(day=1).isoformat()
     date_to = date_to or today.isoformat()
-    conn = connect(db_path, read_only=True)
-    try:
-        conn.execute("BEGIN")
+    with read_snapshot(db_path, conn=conn) as conn:
         funds = conn.execute(
             """
             SELECT COALESCE(SUM(l.debit_cents-l.credit_cents),0)
@@ -210,8 +206,6 @@ def get_finance_dashboard(
             "net_profit_cents": gross - expense + other_income,
             "cash_change_cents": cash_change,
         }
-    finally:
-        conn.close()
 
 
 def list_operating_entries(
@@ -224,6 +218,7 @@ def list_operating_entries(
     keyword: str | None = None,
     limit: int = 1000,
     db_path=None,
+    conn=None,
 ) -> list[dict]:
     conditions = ["1=1"]
     params: list[object] = []
@@ -250,8 +245,7 @@ def list_operating_entries(
         params.append(keyword)
     params.append(-1 if limit is None else limit)
     from src.utils.matching import register_match
-    conn = connect(db_path, read_only=True)
-    try:
+    with read_snapshot(db_path, conn=conn) as conn:
         register_match(conn)
         return [
             dict(row)
@@ -278,8 +272,6 @@ def list_operating_entries(
                 params,
             ).fetchall()
         ]
-    finally:
-        conn.close()
 
 
 def get_operating_entry_detail(entry_id: int, db_path=None) -> dict | None:
@@ -501,6 +493,7 @@ def get_profit_report(
     date_to: str,
     group_by: str = "quote",
     db_path=None,
+    conn=None,
 ) -> list[dict]:
     grouping = {
         "quote": ("COALESCE(l.quote_id,0)", "CAST(l.quote_id AS TEXT)"),
@@ -517,8 +510,7 @@ def get_profit_report(
     if group_by not in grouping:
         raise ValueError("unsupported profit grouping")
     key_expr, label_expr = grouping[group_by]
-    conn = connect(db_path, read_only=True)
-    try:
+    with read_snapshot(db_path, conn=conn) as conn:
         return [
             dict(row)
             for row in conn.execute(
@@ -555,8 +547,21 @@ def get_profit_report(
                 (date_from, date_to),
             ).fetchall()
         ]
-    finally:
-        conn.close()
+
+
+def finance_export_snapshot(date_from: str, date_to: str, db_path=None) -> dict:
+    """Collect all sheets before formatting the file, even when a receipt arrives mid-read."""
+    with read_snapshot(db_path) as conn:
+        period = dict(date_from=date_from, date_to=date_to, conn=conn)
+        return {
+            "dashboard": get_finance_dashboard(**period),
+            "accounts": list_financial_accounts(include_inactive=True, conn=conn),
+            "transactions": list_account_transactions(**period),
+            "entries": list_operating_entries(limit=None, **period),
+            "customer": counterparty_rows(conn, "customer"),
+            "supplier": counterparty_rows(conn, "supplier"),
+            "profit": get_profit_report(**period),
+        }
 
 
 def get_customer_actual_performance(customer_id: int, db_path=None) -> dict:

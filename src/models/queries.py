@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import json
 
-from src.models.connection import connect
+from src.models.connection import connect, read_snapshot
 from src.models.amount_checks import inspect_prices
 from src.models.posting_checks import PostingChecks
 from src.utils.quote_profit import summarize_quotes, quote_profit
 from src.utils.matching import register_match
 from src.models.finance_queries import (
     collect_finance_reconciliation_snapshot,
+    counterparty_rows,
     get_customer_actual_performance,
 )
 from src.models.inventory_repository import (
@@ -518,6 +519,8 @@ def get_customer_statement(
     date_from: str = "",
     date_to: str = "",
     db_path=None,
+    *,
+    conn=None,
 ) -> list[dict]:
     conditions = ["q.customer_id=?", "q.deleted_at IS NULL"]
     params: list[object] = [customer_id]
@@ -527,8 +530,7 @@ def get_customer_statement(
     if date_to:
         conditions.append("q.quote_date<=?")
         params.append(date_to)
-    conn = connect(db_path, read_only=True)
-    try:
+    with read_snapshot(db_path, conn=conn) as conn:
         return [
             dict(row)
             for row in conn.execute(
@@ -554,8 +556,14 @@ def get_customer_statement(
                 params,
             ).fetchall()
         ]
-    finally:
-        conn.close()
+
+
+def customer_statement_snapshot(customer_id: int, date_from: str, date_to: str, db_path=None):
+    """The date filter applies to quotes only. Current balances use the same snapshot."""
+    with read_snapshot(db_path) as conn:
+        records = get_customer_statement(customer_id, date_from, date_to, conn=conn)
+        parties = counterparty_rows(conn, "customer", party_id=customer_id, include_settled=True)
+        return records, parties[0] if parties else None
 
 
 def get_customer_history(customer_id: int, db_path=None) -> list[dict]:

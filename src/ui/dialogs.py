@@ -17,7 +17,7 @@ from PyQt6.QtGui import QColor
 
 from src.models.queries import (
     get_batch_remaining,
-    get_customer_statement,
+    customer_statement_snapshot,
     get_customer_default_tax_rate,
     get_operation_logs,
     list_customers,
@@ -535,7 +535,8 @@ class StatementDialog(QDialog):
         self.query_btn.clicked.connect(self._query)
         top_row.addWidget(self.query_btn)
 
-        self.export_btn = QPushButton("导出 Excel")
+        self.export_btn = QPushButton("导出内部 Excel")
+        self.export_btn.setToolTip("包含购入价、估算毛利和内部备注，请勿直接发给客户。")
         self.export_btn.setObjectName("successBtn")
         self.export_btn.clicked.connect(self._export_excel)
         top_row.addWidget(self.export_btn)
@@ -543,6 +544,7 @@ class StatementDialog(QDialog):
         layout.addLayout(top_row)
 
         self.summary_label = QLabel()
+        self.summary_label.setTextFormat(Qt.TextFormat.PlainText)
         self.summary_label.setObjectName("summaryLabel")
         layout.addWidget(self.summary_label)
 
@@ -559,6 +561,26 @@ class StatementDialog(QDialog):
         from src.ui.tables import Browse, dates
         dates(top_row, self.date_from, self.date_to, self._query)
         Browse(self.statement_table, "statement", self._open_quote)
+        self.customer_combo.currentIndexChanged.connect(self._invalidate)
+        self.customer_combo.currentTextChanged.connect(self._invalidate)
+        self.date_from.dateChanged.connect(self._invalidate)
+        self.date_to.dateChanged.connect(self._invalidate)
+        self._invalidate()
+
+    def _selection(self):
+        return (self.customer_combo.currentData(), self.customer_combo.currentText(),
+                self.date_from.date().toString("yyyy-MM-dd"), self.date_to.date().toString("yyyy-MM-dd"))
+
+    def _update_action_states(self):
+        self.export_btn.setEnabled(self._queried == self._selection())
+
+    def _invalidate(self):
+        self._queried = None
+        self._records = self._balance = None
+        self._party = self._current = self._range = ""
+        self.statement_table.setRowCount(0)
+        self.summary_label.setText("请选择客户和日期后查询。导出文件含购入价、估算毛利和备注，仅供内部核对。")
+        self._update_action_states()
 
     def _open_quote(self):
         from src.ui.tables import key_at
@@ -567,6 +589,7 @@ class StatementDialog(QDialog):
             show_detail(self, "报价", int(key_at(self.statement_table)))
 
     def _query(self):
+        self._invalidate()
         customer_name = self.customer_combo.currentText().strip()
         customer_id = self.customer_combo.currentData()
         if customer_name != self.customer_combo.itemText(self.customer_combo.currentIndex()):
@@ -575,22 +598,33 @@ class StatementDialog(QDialog):
                 QMessageBox.warning(self, "提示", "请从列表选择唯一客户并核对 ID")
                 return
             customer_id = matched[0]["id"]
+            index = self.customer_combo.findData(customer_id)
+            if index < 0:
+                QMessageBox.warning(self, "提示", "客户列表已变化，请重新打开对账单。")
+                return
+            self.customer_combo.setCurrentIndex(index)
+            self.customer_combo.setEditText(self.customer_combo.itemText(index))
         if not customer_id:
             QMessageBox.warning(self, "提示", "请选择客户")
             return
 
         date_from = self.date_from.date().toString("yyyy-MM-dd")
         date_to = self.date_to.date().toString("yyyy-MM-dd")
-        from src.models.finance_queries import list_counterparty_balances
         from src.ui.utils import party_summary
         if date_from > date_to:
             QMessageBox.warning(self, "日期错误", "开始日期不能晚于结束日期")
             self.date_from.setFocus()
             return
-        self._records = get_customer_statement(customer_id, date_from, date_to)
-        rows = list_counterparty_balances("customer", party_id=customer_id, include_settled=True)
-        self._party = f"{rows[0]['name']} #{customer_id}" if rows else f"客户 #{customer_id}"
-        self._current = party_summary(rows[0] if rows else None)
+        try:
+            self._records, self._balance = customer_statement_snapshot(customer_id, date_from, date_to)
+        except Exception as exc:
+            QMessageBox.warning(self, "查询失败", str(exc))
+            return
+        if not self._balance:
+            QMessageBox.warning(self, "提示", "当前客户不存在，请重新选择。")
+            return
+        self._party = f"{self._balance['name']} #{customer_id}"
+        self._current = party_summary(self._balance)
         self._range = f"按报价日 {date_from} 至 {date_to}，仅汇总已出库订单（含已收款、已全退）"
         self.summary_label.setWordWrap(True)
 
@@ -607,7 +641,6 @@ class StatementDialog(QDialog):
             net_quantity = max(quantity - (r.get("returned_quantity", 0) or 0), 0)
             profit = (quote_price - purchase_price) * net_quantity
             shipped = r.get("status") in ("已出库", "已收款", "已全退")
-            pending = total_amount - received
 
             self.statement_table.setItem(i, 0, QTableWidgetItem(r.get("quote_date", "")))
             self.statement_table.item(i, 0).setData(Qt.ItemDataRole.UserRole, r["id"])
@@ -621,7 +654,8 @@ class StatementDialog(QDialog):
             self.statement_table.setItem(i, 6, profit_item)
             self.statement_table.setItem(i, 7, QTableWidgetItem(r.get("status", "")))
             self.statement_table.setItem(i, 8, QTableWidgetItem(format_yuan(received)))
-            self.statement_table.setItem(i, 9, QTableWidgetItem(format_yuan(pending) if pending > 0 and shipped else ("已结清" if shipped else "—")))
+            due = _statement_due(r, total_amount, received, format_yuan)
+            self.statement_table.setItem(i, 9, QTableWidgetItem(due))
             merged_remark = " | ".join(filter(None, [r.get("batch_remark", "") or "", r.get("remark", "") or ""]))
             self.statement_table.setItem(i, 10, QTableWidgetItem(merged_remark))
 
@@ -638,11 +672,25 @@ class StatementDialog(QDialog):
             f"订单净额 {format_yuan(total_sale, decimals=2)}　已分配 {format_yuan(total_received, decimals=2)}　"
             f"订单未结 {format_yuan(total_pending, decimals=2)}"
         )
+        self._queried = self._selection()
+        self._update_action_states()
 
     @guarded_action
     def _export_excel(self):
-        if not hasattr(self, "_records"):
-            QMessageBox.warning(self, "提示", "请先查询数据")
+        if self._queried != self._selection():
+            self._invalidate()
+            QMessageBox.warning(self, "提示", "请先查询并核对当前客户和日期。")
+            return
+        customer_id, _, date_from, date_to = self._queried
+        try:
+            current = customer_statement_snapshot(customer_id, date_from, date_to)
+        except Exception as exc:
+            self._invalidate()
+            QMessageBox.warning(self, "对账单复核失败", str(exc))
+            return
+        if current != (self._records, self._balance):
+            self._invalidate()
+            QMessageBox.warning(self, "对账单已变化", "客户或账目已变化，请重新查询，核对后再导出。")
             return
         try:
             output = export_statement_to_excel(self._records, self._party, self._current, self._range)
@@ -652,9 +700,18 @@ class StatementDialog(QDialog):
         QMessageBox.information(self, "导出成功", f"对账单已导出:\n{output}")
 
 
+def _statement_due(record, total, received, money):
+    if record.get("status") not in ("已出库", "已收款") or not total:
+        return "—"
+    if not 0 <= received <= total:
+        return "待核对"
+    return money(total - received) if total > received else "已结清"
+
+
 def export_statement_to_excel(records, customer_name, current="", period=""):
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+    from src.utils.excel_export import excel_yuan, save_workbook_atomically
 
     desktop = os.path.join(os.path.expanduser("~"), "Desktop")
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -695,14 +752,13 @@ def export_statement_to_excel(records, customer_name, current="", period=""):
         net_quantity = max(quantity - (r.get("returned_quantity", 0) or 0), 0)
         profit = (quote_price - purchase_price) * net_quantity
         shipped = r.get("status") in ("已出库", "已收款", "已全退")
-        pending = total_amount - received
         merged_remark = " | ".join(filter(None, [r.get("batch_remark", "") or "", r.get("remark", "") or ""]))
 
         row_data = [
             r.get("quote_date", ""), r.get("series", ""), r.get("cpu", ""),
-            quantity, cents_to_yuan(purchase_price), cents_to_yuan(quote_price),
-            cents_to_yuan(total_amount), cents_to_yuan(profit), r.get("status", ""),
-            cents_to_yuan(received), cents_to_yuan(pending) if pending > 0 and shipped else ("已结清" if shipped else "—"),
+            quantity, excel_yuan(purchase_price), excel_yuan(quote_price),
+            excel_yuan(total_amount), excel_yuan(profit), r.get("status", ""),
+            excel_yuan(received), _statement_due(r, total_amount, received, excel_yuan),
             merged_remark,
         ]
         for col_idx, val in enumerate(row_data, 1):
@@ -721,16 +777,16 @@ def export_statement_to_excel(records, customer_name, current="", period=""):
     summary_row = len(records) + 2
     summary_data = [
         "出库合计", "", "", "",
-        cents_to_yuan(total_cost), "", cents_to_yuan(total_sale),
-        cents_to_yuan(total_sale - total_cost), "",
-        cents_to_yuan(total_received), cents_to_yuan(total_sale - total_received), "",
+        excel_yuan(total_cost), "", excel_yuan(total_sale),
+        excel_yuan(total_sale - total_cost), "",
+        excel_yuan(total_received), excel_yuan(total_sale - total_received), "",
     ]
     for col_idx, val in enumerate(summary_data, 1):
         cell = ws.cell(row=summary_row, column=col_idx, value=val)
         cell.font = Font(bold=True, size=10)
         cell.border = thin_border
 
-    col_widths = [12, 16, 14, 8, 10, 10, 10, 10, 10, 10, 10, 20]
+    col_widths = [12, 16, 14, 8, 24, 24, 24, 24, 10, 24, 24, 20]
     for i, w in enumerate(col_widths, 1):
         ws.column_dimensions[chr(64 + i)].width = w
 
@@ -738,9 +794,7 @@ def export_statement_to_excel(records, customer_name, current="", period=""):
         ws.merge_cells(start_row=n, start_column=1, end_row=n, end_column=12)
         ws.cell(n, 1, text)
     ws.freeze_panes = "A2"
-    os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-    wb.save(output_path)
-    return output_path
+    return save_workbook_atomically(wb, output_path)
 
 
 # ============================================================

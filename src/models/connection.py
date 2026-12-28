@@ -169,6 +169,17 @@ def connect(db_path: str | os.PathLike[str] | None = None, *, read_only: bool = 
 
 
 @contextmanager
+def read_snapshot(db_path=None, *, conn=None):
+    """Use the caller's read transaction or own a new read-only snapshot."""
+    if conn is not None:
+        yield conn
+        return
+    with closing(connect(db_path, read_only=True)) as reader:
+        reader.execute("BEGIN")
+        yield reader
+
+
+@contextmanager
 def isolated_preview(source):
     """Clone a read snapshot for disposable maintenance trials, including committed WAL."""
     trial = sqlite3.connect(":memory:")
