@@ -6,6 +6,7 @@ import json
 import math
 from contextlib import closing
 from src.models.amount_checks import verify_copied_facts
+from src.models.backup_contract import business_columns
 from src.models.write_guard import check_guards, install_guards
 import sqlite3
 from decimal import Decimal, ROUND_HALF_UP
@@ -644,6 +645,12 @@ def _verify_database_structure(
         raise DatabaseMigrationError("schema v8 请求键缺少唯一约束", backup)
     if not _table_exists(conn, "sn_attribution_reviews"):
         raise DatabaseMigrationError("schema v9 缺少 sn_attribution_reviews 表", backup)
+    # A successful accounting check does not exercise every desktop query.
+    # Compare against the shipped column set, allowing extra legacy columns.
+    for table, fields in business_columns().items():
+        missing = fields.keys() - _columns(conn, table)
+        if missing:
+            raise DatabaseMigrationError(f"业务表 {table} 缺少字段 {', '.join(sorted(missing))}", backup)
     check = conn.execute("PRAGMA integrity_check").fetchone()[0]
     if check != "ok":
         raise DatabaseMigrationError(f"迁移后完整性检查失败: {check}", backup)

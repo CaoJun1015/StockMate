@@ -5,7 +5,6 @@ from unittest.mock import patch
 
 from PyQt6.QtCore import QEvent, QTimer, QSettings
 from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox
-from PyQt6.QtGui import QAction
 
 from test_pending_regressions import _Base
 from src.models.connection import DatabaseWriteBlocked, connect, copy_database, transaction
@@ -132,6 +131,78 @@ class SettlementChecks(TradingDay):
                 conn.execute("UPDATE quotes SET remark='迟到的操作' WHERE id=1")
 
 
+class RepairEvidenceChecks(TradingDay):
+    def correct(self, number, amount, day="2027-01-02"):
+        return self.payments.correct_payment(number, amount_cents=amount, pay_date=day,
+                                             remark="", reason="按原始银行回单更正")
+
+    def verify_repair(self, quote, received):
+        original = export_backup_data(self.db)
+        self.damage(f"UPDATE quotes SET received_amount_cents=received_amount_cents+1000 WHERE id={quote}")
+        plan = self.repair.audit()
+        self.assertEqual(len(plan.repairable), 1, plan.format_text())
+        self.assertEqual(plan.repairable[0].after["received_amount_cents"], received)
+        result = self.repair.apply(plan, reason="已确认原单与更正记录")
+        self.assertTrue(result.remaining_report.is_clean)
+        after = export_backup_data(self.db)
+        for table, rows in original.items():
+            if table not in ("audit_events", "operation_logs"):
+                self.assertEqual(after[table], rows, table)
+
+    def test_cross_month_corrections_reconcile_without_new_money(self):
+        replacement = self.correct(self.first.payment_id, 110000)
+        self.correct(replacement, 100000, "2027-02-01")
+        self.verify_repair(self.quote, 100000)
+
+    def test_corrected_receipt_advance_release_and_new_shipment(self):
+        self.correct(self.first.payment_id, 1100000, self.day)
+        self.refund(60000)
+        quote = self.new_quote(self.customer, 1, 700000)
+        self.stock.ship_quote(quote, shipped_date=self.day)
+        self.verify_repair(quote, 540000)
+        self.verify_repair(self.quote, 500000)
+
+    def test_missing_or_conflicting_correction_evidence_never_unlocks_repair(self):
+        self.correct(self.first.payment_id, 100000)
+        self.damage("UPDATE quotes SET received_amount_cents=101000 WHERE id=1")
+        self.assertTrue(self.repair.audit().repairable)
+        for index, change in enumerate((
+            "DELETE FROM audit_events WHERE action='receive' AND entity_type='payments'",
+            "DELETE FROM audit_events WHERE action='void'",
+            "DELETE FROM audit_events WHERE action='correct'",
+            "UPDATE audit_events SET before_json=NULL WHERE action='void'",
+            "UPDATE audit_events SET before_json=json_set(before_json,'$.customer_id',2) WHERE action='void'",
+            "UPDATE audit_events SET before_json=json_set(before_json,'$.amount_cents',100) WHERE action='void'",
+            "UPDATE audit_events SET after_json=json_set(after_json,'$.reversal_id',99) WHERE action='void'",
+            "UPDATE audit_events SET after_json=json_set(after_json,'$.allocations',json('[]')) WHERE action='void'",
+            "UPDATE audit_events SET after_json=json_set(after_json,'$.supersedes_id',99) WHERE action='correct'",
+            "UPDATE audit_events SET after_json=json_set(after_json,'$.allocations[0].amount_cents',1) "
+            "WHERE action='correct'",
+            "UPDATE payments SET customer_id=2 WHERE supersedes_id IS NOT NULL",
+            "UPDATE ledger_entries SET supersedes_id=NULL WHERE status='corrected'",
+            "UPDATE ledger_entries SET reversal_of_id=NULL WHERE status='reversal'",
+            "DELETE FROM payment_allocations WHERE payment_id=3",
+        )):
+            with self.subTest(sql=change):
+                sample = self.root / f"case{index}.db"
+                copy_database(self.db, sample)
+                with transaction(sample) as conn:
+                    conn.execute(change)
+                before = export_backup_data(sample)
+                self.assertFalse(HistoricalRepairService(sample).audit().repairable)
+                self.assertEqual(before, export_backup_data(sample))
+
+    def test_missing_business_column_blocks_startup_and_replacement(self):
+        from src.models.connection import DatabaseRestoreError
+        from src.services.database_service import restore_database
+        source = self.root / "missing.db"
+        copy_database(self.db, source)
+        with transaction(source) as conn:
+            conn.execute("ALTER TABLE products RENAME COLUMN series TO unavailable")
+        self.assertEqual(inspect_database_startup(source).mode, StartupMode.RECOVERY)
+        self.unchanged(DatabaseRestoreError, lambda: restore_database(source, self.db))
+
+
 class DesktopChecks(TradingDay):
     @classmethod
     def setUpClass(cls):
@@ -167,7 +238,10 @@ class DesktopChecks(TradingDay):
             self.window = None
 
     def run_menu(self, name):
-        next(a for a in self.window.findChildren(QAction) if a.text() == name).trigger()
+        menu = next(a.menu() for a in self.window.menuBar().actions() if a.text() == "数据安全")
+        action = next(a for a in menu.actions() if a.text() == name)
+        self.assertTrue(action.isEnabled())
+        action.trigger()
 
     def ship_other(self):
         self.stock.ship_quote(self.pending, shipped_date=self.day, request_key="B5000")

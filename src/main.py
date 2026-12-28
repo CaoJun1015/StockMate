@@ -7,13 +7,14 @@ import os
 import re
 import json
 import traceback
+import weakref
 from contextlib import ExitStack
 from datetime import datetime, timedelta
 from pathlib import Path
 from src.ui.document_submission import guarded_action
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QSplitter, QStackedWidget, QTabWidget, QTableWidget, QTableWidgetItem,
+    QSplitter, QTabWidget, QTableWidget, QTableWidgetItem,
     QPushButton, QLineEdit, QLabel, QComboBox, QTextEdit,
     QMessageBox, QFileDialog, QDialog,
     QDateEdit, QDialogButtonBox,
@@ -97,10 +98,8 @@ class MainWindow(QMainWindow):
         self.backup_status = startup_message
 
         # 中心控件
-        self.business_pages = QStackedWidget()
-        self.setCentralWidget(self.business_pages)
         central = QWidget()
-        self.business_pages.addWidget(central)
+        self.setCentralWidget(central)
         main_layout = QVBoxLayout(central)
         main_layout.setContentsMargins(12, 12, 12, 12)
 
@@ -263,9 +262,18 @@ class MainWindow(QMainWindow):
         setup_tables(self)
         self.keys = Keys(self)
         self.review_required.connect(self._show_readonly)
-        session = ExitStack()
-        self.destroyed.connect(lambda: session.close())
-        session.enter_context(watch_business_database(self.db_path, self.review_required.emit))
+        # Never retain a Qt bound signal in a process-global registry. Qt can
+        # destroy its native owner before Python tears down the registry.
+        window = weakref.ref(self)
+
+        def notify(reason):
+            owner = window()
+            if owner is not None:
+                owner.review_required.emit(reason)
+
+        self._session = ExitStack()
+        self._session.enter_context(watch_business_database(self.db_path, notify))
+        self.destroyed.connect(self._session.close)
 
     def _show_readonly(self, reason):
         """Keep the business form intact but hide unverified balances and reports."""
@@ -273,7 +281,12 @@ class MainWindow(QMainWindow):
             return
         self.paused = True
         self.data_state = "账目待核对"
-        self.business_pages.widget(0).setEnabled(False)
+        # A submit callback may still be unwinding on this form. Retain it
+        # until the main window is destroyed, without keeping it in the layout.
+        business = self.takeCentralWidget()
+        business.setParent(self)
+        business.hide()
+        business.setEnabled(False)
         QApplication.instance().removeEventFilter(self.keys)
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -300,8 +313,7 @@ class MainWindow(QMainWindow):
         actions.addStretch()
         layout.addLayout(actions)
         layout.addStretch()
-        self.business_pages.addWidget(page)
-        self.business_pages.setCurrentWidget(page)
+        self.setCentralWidget(page)
         self.status_label.setText("只读保护中，未核实的记录请勿重复录入。")
         self._update_data_button()
 
@@ -777,6 +789,9 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         super().closeEvent(event)
+        if event.isAccepted():
+            QApplication.instance().removeEventFilter(self.keys)
+            self._session.close()
 
     @guarded_action
     def on_import_json(self):

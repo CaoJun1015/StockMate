@@ -3,6 +3,7 @@ from collections import Counter
 from hashlib import sha256
 import json
 
+from src.models.amount_checks import unique_object
 from src.models.queries import BACKUP_TABLES
 from src.models.write_guard import check_guards
 from src.models.repositories import update_quote_repair_cache
@@ -54,6 +55,81 @@ def unused_customer(conn, number):
     """, (number,)).fetchone()
 
 
+def _receipt_evidence(conn, customer, number, positive):
+    """Only later advance applications may remain after matching original receipts.
+
+    The full reconciliation of the trial also verifies the original, reversal
+    and replacement journals. Here we require their independent audit trail.
+    """
+    seen = set()
+    for row in conn.execute("""
+        SELECT p.id,p.amount_cents,p.account_id,p.pay_date,p.supersedes_id,
+               a.action,a.after_json,v.id AS reversal,undo.id AS void_audit,
+               undo.before_json AS original_json,undo.after_json AS undo_json
+        FROM payments p
+        LEFT JOIN audit_events a ON a.entity_type='payments' AND a.entity_id=p.id
+                                AND a.action IN ('receive','correct')
+        LEFT JOIN payments v ON v.reversal_of_id=p.id
+        LEFT JOIN audit_events undo ON undo.entity_type='payments' AND undo.entity_id=p.id
+                                   AND undo.action='void'
+        WHERE p.customer_id=? AND p.type='receivable' AND p.entry_kind='payment'
+        ORDER BY p.id
+    """, (customer,)):
+        payment, prior = row["id"], row["supersedes_id"]
+        if payment in seen or row["action"] != ("correct" if prior is not None else "receive"):
+            return False
+        if prior is not None and prior not in seen:
+            return False
+        seen.add(payment)
+        data = json.loads(row["after_json"], object_pairs_hook=unique_object)
+        if (type(data["amount_cents"]) is not int or data["amount_cents"] != row["amount_cents"]
+                or data.get("supersedes_id") != prior or not isinstance(data["allocations"], list)):
+            return False
+        if prior is not None and (type(data["supersedes_id"]) is not int
+                or data["account_id"] != row["account_id"] or data["pay_date"] != row["pay_date"]):
+            return False
+        total = data["unapplied_cents"]
+        if type(total) is not int or total < 0:
+            return False
+        for item in data["allocations"]:
+            quote, amount = item["quote_id"], item["amount_cents"]
+            if type(quote) is not int or type(amount) is not int or amount <= 0:
+                return False
+            total += amount
+            if quote == number:
+                positive[payment, amount] -= 1
+                if positive[payment, amount] < 0:
+                    return False
+        if total != row["amount_cents"]:
+            return False
+        if row["reversal"] is None:
+            if row["void_audit"] is not None:
+                return False
+            continue
+        before = json.loads(row["original_json"], object_pairs_hook=unique_object)
+        if (type(before["customer_id"]) is not int or before["customer_id"] != customer
+                or before["type"] != "receivable" or before["entry_kind"] != "payment"):
+            return False
+        for key in ("id", "amount_cents", "account_id", "pay_date", "supersedes_id"):
+            if type(before[key]) is not type(row[key]) or before[key] != row[key]:
+                return False
+        undo = json.loads(row["undo_json"], object_pairs_hook=unique_object)
+        if (type(undo["reversal_id"]) is not int or undo["reversal_id"] != row["reversal"]
+                or type(undo["amount_cents"]) is not int or undo["amount_cents"] != row["amount_cents"]
+                or not isinstance(undo["allocations"], list)):
+            return False
+        expected = Counter()
+        for entry in undo["allocations"]:
+            if type(entry["quote_id"]) is not int or type(entry["amount_cents"]) is not int:
+                return False
+            expected[entry["quote_id"], entry["amount_cents"]] += 1
+        original = Counter(map(tuple, conn.execute(
+            "SELECT quote_id,amount_cents FROM payment_allocations WHERE payment_id=?", (payment,))))
+        if expected != original:
+            return False
+    return True
+
+
 def _allocations_match(conn, number, customer, refunds):
     """Returns release part of a receipt. A void mirrors all its signed allocations."""
     running = Counter()
@@ -81,21 +157,6 @@ def _allocations_match(conn, number, customer, refunds):
             originals[(payment, amount)] += 1
     if originals != reversals or released > refunds:
         return False
-    # A lost original allocation must not silently become an advance. Later
-    # applications of advances can legitimately add rows after the receipt.
-    for payment, raw in conn.execute("""
-        SELECT p.id,a.after_json FROM payments p JOIN audit_events a ON a.entity_id=p.id
-        WHERE p.customer_id=? AND a.entity_type='payments' AND a.action='receive'
-    """, (customer,)):
-        try:
-            for item in json.loads(raw)["allocations"]:
-                if item["quote_id"] == number:
-                    key = payment, item["amount_cents"]
-                    positive[key] -= 1
-                    if positive[key] < 0:
-                        return False
-        except (ValueError, TypeError, KeyError):
-            return False
     shipment = conn.execute("""
         SELECT after_json FROM audit_events
         WHERE entity_type='quotes' AND entity_id=? AND action='ship'
@@ -103,7 +164,9 @@ def _allocations_match(conn, number, customer, refunds):
     if len(shipment) != 1:
         return False
     try:
-        applied = json.loads(shipment[0][0])["advance_applied_cents"]
+        if not _receipt_evidence(conn, customer, number, positive):
+            return False
+        applied = json.loads(shipment[0][0], object_pairs_hook=unique_object)["advance_applied_cents"]
     except (ValueError, TypeError, KeyError):
         return False
     return type(applied) is int and applied == sum(n * amount for (_, amount), n in positive.items())
@@ -146,7 +209,8 @@ def quote_evidence(conn, number):
                         AND ((p.entry_kind='payment' AND pe.source_type='payment'
                               AND pe.status=CASE WHEN EXISTS(
                                   SELECT 1 FROM payments v WHERE v.reversal_of_id=p.id
-                              ) THEN 'reversed' ELSE 'normal' END
+                              ) THEN 'reversed' WHEN p.supersedes_id IS NOT NULL THEN 'corrected'
+                                ELSE 'normal' END
                               AND pe.event_type='customer_receipt' AND pl.credit_cents=p.amount_cents)
                           OR (p.entry_kind='reversal' AND pe.source_type='payment_reversal'
                               AND pe.status='reversal' AND EXISTS(
