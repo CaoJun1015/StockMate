@@ -183,15 +183,18 @@ class QuotePanel(QWidget):
 
         layout.addStretch()
 
+    def has_unsaved_quote(self):
+        if self._saved_quote and self._saved_quote[0] == self._signature():
+            return False
+        return bool(self._unknown_quote or self.quote_price_spin.text() not in ("","0")
+                or self.quote_quantity_spin.value()!=1 or self.quote_remark_edit.text()
+                or self.customer_combo.currentText() or self.tax_combo.currentText().strip() not in ("", "无")
+                or self.purchase_tax_check.isChecked() or self.quote_tax_check.isChecked())
+
     def allow_discard(self):
         if self._saving_quote:
             return False
-        if self._saved_quote and self._saved_quote[0] == self._signature():
-            return True
-        if not (self._unknown_quote or self.quote_price_spin.text() not in ("","0")
-                or self.quote_quantity_spin.value()!=1 or self.quote_remark_edit.text()
-                or self.customer_combo.currentText() or self.tax_combo.currentText().strip() not in ("", "无")
-                or self.purchase_tax_check.isChecked() or self.quote_tax_check.isChecked()):
+        if not self.has_unsaved_quote():
             return True
         prompt = ("保存结果待确认，已核对原单并放弃当前输入？" if self._unknown_quote else "报价尚未保存，放弃当前输入？")
         return QMessageBox.question(self,"请核对报价",prompt,QMessageBox.StandardButton.Yes |

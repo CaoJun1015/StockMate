@@ -19,6 +19,7 @@ from src.services.exceptions import ServiceError
 from src.services.party_service import CustomerService
 from src.ui.dialogs import CustomerDialog
 from src.ui.party_restore import restore_party_dialog
+from src.ui.tables import show_created
 from src.ui.utils import refreshing_table
 from src.utils.money import format_yuan
 
@@ -123,8 +124,8 @@ class CustomerTab(QWidget):
             except ServiceError as exc:
                 QMessageBox.warning(self, "新增失败", str(exc))
                 return
-            self.main.statusBar().showMessage("客户资料已保存", 2500)
-            self.refresh_customer_list()
+            show_created(self, "客户", customer_id, self.customer_table, self.customer_search,
+                         self.refresh_customer_list, detail=self.on_customer_cell_clicked)
 
     def on_customer_cell_clicked(self, row, col):
         if row < 0:

@@ -11,6 +11,7 @@ from src.models.queries import list_products
 from src.services.exceptions import ServiceError
 from src.services.product_service import ProductService
 from src.ui.dialogs import ProductEditDialog
+from src.ui.tables import show_created
 from src.ui.utils import NumericTableWidgetItem, refreshing_table
 
 
@@ -145,12 +146,13 @@ class ProductTab(QWidget):
                 QMessageBox.warning(self, "提示", "系列名称不能为空")
                 return
             try:
-                self.product_service.create(**data)
+                product_id = self.product_service.create(**data)
             except ServiceError as exc:
                 QMessageBox.warning(self, "新增失败", str(exc))
                 return
-            self.main.statusBar().showMessage("机型资料已保存", 2500)
-            self.refresh_product_list(self.main.search_edit.text().strip())
+            show_created(self, "机型", product_id, self.product_table, self.main.search_edit,
+                         lambda: self.refresh_product_list(search_only=True),
+                         keep_selection=self.main.quote_panel.has_unsaved_quote())
 
     def on_edit_product(self):
         row = self.product_table.currentRow()

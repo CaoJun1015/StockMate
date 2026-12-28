@@ -6,6 +6,7 @@ from PyQt6.QtCore import QDate, QSettings, QSignalBlocker, Qt
 from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QHeaderView, QInputDialog,
                              QMenu, QMessageBox, QPushButton, QTableWidgetItem)
 from src.utils.matching import rank
+from src.ui.document_submission import refresh_saved_document
 from src.ui.utils import NumericTableWidgetItem
 
 
@@ -42,6 +43,39 @@ def key_at(table, row=None):
     if cell:
         val = cell.data(Qt.ItemDataRole.UserRole)
         return cell.text() if val is None else val
+
+
+def show_created(tab, label, number, table, search, refresh, *, detail=None, keep_selection=False):
+    """Locate the committed ID after sorting. A retry may only reload the list."""
+    tab._search_timer.stop()
+    message = f"{label}资料已保存（#{number}）"
+    tab.main.statusBar().showMessage(message, 5000)
+
+    def locate():
+        refresh()
+        return next((i for i in range(table.rowCount())
+                     if key_at(table, i) == str(number) and not table.isRowHidden(i)), None)
+
+    def reveal():
+        row = locate()
+        note = ""
+        if row is None and search.text():
+            with QSignalBlocker(search):
+                search.clear()
+            note = "，已清除不匹配的筛选"
+            row = locate()
+        if row is None:
+            raise LookupError("已保存的档案未出现在列表中")
+        if keep_selection:
+            note += "，保留当前报价输入"
+        else:
+            table.setCurrentCell(row, 1)
+            if detail:
+                detail(row, 1)
+        table.scrollToItem(table.item(row, 1))
+        tab.main.statusBar().showMessage(message + note, 5000)
+
+    refresh_saved_document(tab, reveal)
 
 
 def restore_key(table, key, column=0):
