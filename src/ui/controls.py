@@ -174,6 +174,9 @@ class Keys(QObject):
             m.supplier_tab.on_add_supplier()
         else:
             f = m.finance_tab
+            if not f.refresh_error.isHidden():
+                f.refresh_error.setFocus()
+                return
             if not f.setup_banner.isHidden():
                 m.statusBar().showMessage("请先启用经营记账。",3000)
                 return

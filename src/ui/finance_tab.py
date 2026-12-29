@@ -33,13 +33,10 @@ from src import diagnostics
 from src.ui.document_submission import guarded_action, refresh_saved_document, submit_document
 from src.ui.diagnostic_dialog import tracked, refreshed
 from src.models.finance_queries import (
-    get_finance_dashboard,
-    get_finance_setup_state,
+    finance_workspace_snapshot,
     get_operating_entry_detail,
     get_profit_report,
-    list_counterparty_balances,
     list_finance_categories,
-    list_financial_accounts,
     list_operating_entries,
 )
 from src.models.queries import get_payment_detail, list_customers, list_suppliers
@@ -53,6 +50,7 @@ from src.ui.finance_dialogs import (
     TransferDialog,
 )
 from src.ui.daily_flow import DailyFlow
+from src.ui.tables import bind_current_row, dates, restore_key
 from src.ui.payment_flow import run_payment, show_receipt
 from src.ui.display_labels import EVENT_LABELS, format_source_label
 from src.ui.utils import NumericTableWidgetItem, refreshing_table
@@ -82,6 +80,7 @@ class FinanceTab(QWidget):
         table.setColumnCount(len(headers))
         table.setHorizontalHeaderLabels(headers)
         table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        bind_current_row(table)
         table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         table.setAlternatingRowColors(True)
         table.horizontalHeader().setStretchLastSection(True)
@@ -89,6 +88,11 @@ class FinanceTab(QWidget):
 
     def _build_ui(self):
         root = QVBoxLayout(self)
+        self._requires_data = []
+        self.refresh_error = QPushButton("财务数据读取失败，已暂停本页操作。点击重新加载全部财务数据")
+        self.refresh_error.clicked.connect(self.refresh)
+        self.refresh_error.hide()
+        root.addWidget(self.refresh_error)
         self.setup_banner = QWidget()
         setup_layout = QHBoxLayout(self.setup_banner)
         self.setup_label = QLabel("经营记账尚未启用，业务写操作将被保护。")
@@ -129,12 +133,12 @@ class FinanceTab(QWidget):
         refresh = QPushButton("刷新")
         refresh.clicked.connect(self._dashboard_range)
         export = QPushButton("导出财务 Excel")
+        self._requires_data.append(export)
         export.clicked.connect(self._export_excel)
         filters.addWidget(QLabel("期间："))
         filters.addWidget(self.dashboard_from)
         filters.addWidget(QLabel("至"))
         filters.addWidget(self.dashboard_to)
-        from src.ui.tables import dates
         dates(filters, self.dashboard_from, self.dashboard_to, self._dashboard_range)
         filters.addWidget(refresh)
         filters.addWidget(export)
@@ -187,6 +191,7 @@ class FinanceTab(QWidget):
             button = QPushButton(text)
             button.setObjectName(style)
             button.clicked.connect(handler)
+            self._requires_data.append(button)
             toolbar.addWidget(button)
         toolbar.addStretch()
         layout.addLayout(toolbar)
@@ -200,7 +205,6 @@ class FinanceTab(QWidget):
         self.daily_from = QDateEdit(self.dashboard_from.date())
         self.daily_to = QDateEdit(self.dashboard_to.date())
         daily_filters = QHBoxLayout()
-        from src.ui.tables import dates
         for field in (self.daily_from, self.daily_to):
             field.setCalendarPopup(True)
             daily_filters.addWidget(field)
@@ -231,11 +235,12 @@ class FinanceTab(QWidget):
         customer_header.insertWidget(2, self.include_settled)
         pay = QPushButton("选择供应商付款")
         pay.clicked.connect(lambda: self._choose_party(False))
+        self._requires_data.extend((receive, pay))
         supplier_header.addWidget(pay)
         self.refresh_receivable_btn = QPushButton("刷新")
         self.refresh_receivable_btn.setObjectName("ghostBtn")
-        self.refresh_receivable_btn.setToolTip("刷新客户应收和供应商应付")
-        self.refresh_receivable_btn.clicked.connect(self._refresh_counterparties)
+        self.refresh_receivable_btn.setToolTip("刷新全部财务数据，保留各页筛选条件")
+        self.refresh_receivable_btn.clicked.connect(self.refresh)
         supplier_header.addWidget(self.refresh_receivable_btn)
         layout.addLayout(supplier_header, 2, 0)
         self.receivable_table = self._table(
@@ -278,7 +283,6 @@ class FinanceTab(QWidget):
         filters.addWidget(self.profit_from)
         filters.addWidget(QLabel("至"))
         filters.addWidget(self.profit_to)
-        from src.ui.tables import dates
         dates(filters, self.profit_from, self.profit_to, self._refresh_profit)
         filters.addWidget(QLabel("分组："))
         filters.addWidget(self.profit_group)
@@ -322,11 +326,11 @@ class FinanceTab(QWidget):
         void = QPushButton("作废手工账")
         void.clicked.connect(self._void_selected_entry)
         correct = QPushButton("更正收付款")
+        self._requires_data.extend((void, correct))
         correct.clicked.connect(self._correct_selected_payment)
         filters.addWidget(self.audit_from)
         filters.addWidget(QLabel("至"))
         filters.addWidget(self.audit_to)
-        from src.ui.tables import dates
         dates(filters, self.audit_from, self.audit_to, self._refresh_audit)
         filters.addWidget(self.audit_event)
         filters.addWidget(self.audit_status)
@@ -345,24 +349,63 @@ class FinanceTab(QWidget):
         layout.addWidget(QLabel("双击记录查看平衡分录、业务来源及关联对象。"))
         self.section_tabs.addTab(page, "流水审计")
 
+    @staticmethod
+    def _range(first, last):
+        return dict(date_from=first.date().toString("yyyy-MM-dd"),
+                    date_to=last.date().toString("yyyy-MM-dd"))
+
+    def _profit_filters(self):
+        return dict(**self._range(self.profit_from, self.profit_to),
+                    group_by=self.profit_group.currentData())
+
+    def _audit_filters(self):
+        return dict(**self._range(self.audit_from, self.audit_to),
+                    event_type=self.audit_event.currentData(), status=self.audit_status.currentData(),
+                    source_id=self.audit_entity_id.text().strip() or None,
+                    keyword=self.audit_keyword.text().strip())
+
+    def _clear_finance(self):
+        for table in (self.accounts_table, self.daily_table, self.receivable_table,
+                      self.payable_table, self.profit_table, self.audit_table):
+            table.setRowCount(0)
+        for label in self.dashboard_cards.values():
+            label.setText("—")
+        self.profit_summary.clear()
+
+    def invalidate_refresh(self):
+        self._clear_finance()
+        self.setup_banner.hide()
+        self.refresh_error.show()
+        for button in self._requires_data:
+            button.setEnabled(False)
+
     @refreshed
     def refresh(self):
-        state = get_finance_setup_state(self.db_path)
+        data = finance_workspace_snapshot(
+            self.db_path, dashboard=self._range(self.dashboard_from, self.dashboard_to),
+            daily=self._range(self.daily_from, self.daily_to), profit=self._profit_filters(),
+            audit=self._audit_filters(), include_settled=self.include_settled.isChecked(),
+        )
+        state = data["state"]
         self.setup_banner.setVisible(not state["enabled"])
         self.section_tabs.setEnabled(state["enabled"])
         if not state["enabled"]:
+            self._clear_finance()
             self.setup_label.setText(
                 "经营记账尚未启用："
                 f"待建立期初应收 {format_yuan(state['opening_receivable_cents'])}，"
                 f"期初应付 {format_yuan(state['opening_payable_cents'])}。"
             )
-            return
-        self._refresh_dashboard()
-        self._refresh_accounts()
-        self._refresh_daily()
-        self._refresh_counterparties()
-        self._refresh_profit()
-        self._refresh_audit()
+        else:
+            self._show_dashboard(data["dashboard"])
+            self._show_accounts(data["accounts"])
+            self._fill_entry_table(self.daily_table, data["daily"], audit=False)
+            self._show_counterparties(data)
+            self._show_profit(data["profit"])
+            self._fill_entry_table(self.audit_table, data["audit"], audit=True)
+        self.refresh_error.hide()
+        for button in self._requires_data:
+            button.setEnabled(True)
 
     def _dashboard_range(self):
         from PyQt6.QtCore import QSignalBlocker
@@ -371,12 +414,7 @@ class FinanceTab(QWidget):
             self.daily_to.setDate(self.dashboard_to.date())
         self.refresh()
 
-    def _refresh_dashboard(self):
-        data = get_finance_dashboard(
-            self.dashboard_from.date().toString("yyyy-MM-dd"),
-            self.dashboard_to.date().toString("yyyy-MM-dd"),
-            self.db_path,
-        )
+    def _show_dashboard(self, data):
         for key, label in self.dashboard_cards.items():
             label.setText(format_yuan(data[f"{key}_cents"], decimals=2))
         color = "#388E3C" if data["net_profit_cents"] >= 0 else "#D32F2F"
@@ -384,8 +422,7 @@ class FinanceTab(QWidget):
             f"font-size: 20px; font-weight: 700; color: {color};"
         )
 
-    def _refresh_accounts(self):
-        rows = list_financial_accounts(include_inactive=True, db_path=self.db_path)
+    def _show_accounts(self, rows):
         with refreshing_table(self.accounts_table, key_column=0):
             self.accounts_table.setRowCount(len(rows))
             for index, row in enumerate(rows):
@@ -401,21 +438,23 @@ class FinanceTab(QWidget):
                     index, 2, QTableWidgetItem("正常" if row["is_active"] else "已停用")
                 )
 
+    @refreshed
     def _refresh_daily(self):
-        rows = list_operating_entries(limit=None,
-            date_from=self.daily_from.date().toString("yyyy-MM-dd"),
-            date_to=self.daily_to.date().toString("yyyy-MM-dd"),
-            db_path=self.db_path,
-        )
+        if not self.refresh_error.isHidden():
+            return self.refresh()
+        rows = list_operating_entries(limit=None, db_path=self.db_path,
+                                      **self._range(self.daily_from, self.daily_to))
         self._fill_entry_table(self.daily_table, rows, audit=False)
 
     def _refresh_counterparties(self):
+        self.refresh()
+
+    def _show_counterparties(self, data):
         for kind, table, handler, label in (
             ("customer", self.receivable_table, self._receive, "收款"),
             ("supplier", self.payable_table, self._pay, "付款"),
         ):
-            rows = list_counterparty_balances(kind, self.db_path,
-                                              include_settled=self.include_settled.isChecked())
+            rows = data[kind]
             with refreshing_table(table, key_column=0):
                 table.setRowCount(len(rows))
                 for i, row in enumerate(rows):
@@ -438,16 +477,24 @@ class FinanceTab(QWidget):
                     table.setItem(i, 6, NumericTableWidgetItem(f"{age} 天" if age >= 0 else "—", age))
                     table.setItem(i, 7, QTableWidgetItem(" | ".join(filter(None, (row["wechat"], row["phone"])))))
                     button = QPushButton(label)
-                    button.clicked.connect(lambda _, pid=row["id"], action=handler: action(pid))
+                    button.clicked.connect(
+                        lambda _, pid=row["id"], source=table, action=handler:
+                        self._open_payment(source, pid, action)
+                    )
                     table.setCellWidget(i, 8, button)
 
+    def _open_payment(self, table, party_id, action):
+        # A cell widget can take focus without moving the table highlight.
+        if self.refresh_error.isHidden() and restore_key(table, party_id):
+            action(party_id)
+
+    @refreshed
     def _refresh_profit(self):
-        rows = get_profit_report(
-            date_from=self.profit_from.date().toString("yyyy-MM-dd"),
-            date_to=self.profit_to.date().toString("yyyy-MM-dd"),
-            group_by=self.profit_group.currentData(),
-            db_path=self.db_path,
-        )
+        if not self.refresh_error.isHidden():
+            return self.refresh()
+        self._show_profit(get_profit_report(db_path=self.db_path, **self._profit_filters()))
+
+    def _show_profit(self, rows):
         totals = {
             "sales_cents": 0,
             "cogs_cents": 0,
@@ -470,6 +517,8 @@ class FinanceTab(QWidget):
                 )
                 for column, (value, sort_value) in enumerate(values):
                     item = QTableWidgetItem(value) if sort_value is None else NumericTableWidgetItem(value, sort_value)
+                    if column == 0:
+                        item.setData(Qt.ItemDataRole.UserRole, (self.profit_group.currentData(), row["group_key"]))
                     self.profit_table.setItem(index, column, item)
                 for key in totals:
                     totals[key] += row[key]
@@ -480,16 +529,11 @@ class FinanceTab(QWidget):
             f"毛利润 {format_yuan(gross)}　净利润 {format_yuan(net)}"
         )
 
+    @refreshed
     def _refresh_audit(self):
-        rows = list_operating_entries(limit=None,
-            date_from=self.audit_from.date().toString("yyyy-MM-dd"),
-            date_to=self.audit_to.date().toString("yyyy-MM-dd"),
-            event_type=self.audit_event.currentData(),
-            status=self.audit_status.currentData(),
-            source_id=self.audit_entity_id.text().strip() or None,
-            keyword=self.audit_keyword.text().strip(),
-            db_path=self.db_path,
-        )
+        if not self.refresh_error.isHidden():
+            return self.refresh()
+        rows = list_operating_entries(limit=None, db_path=self.db_path, **self._audit_filters())
         self._fill_entry_table(self.audit_table, rows, audit=True)
 
     def _fill_entry_table(self, table, rows, *, audit):
