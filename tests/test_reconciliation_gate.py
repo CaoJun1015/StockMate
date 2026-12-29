@@ -285,7 +285,7 @@ class DesktopChecks(TradingDay):
         self.assertTrue(self.window.restart_requested)
         self.assertEqual(len(dialogs), 2)
         self.assertEqual(dialogs[0][1], "暂不处理")
-        for field in ("报价 #1", "客户 #1", "10.00", "凭证", "分配"):
+        for field in ("报价 #1", "客户 #1", "显示已收将减少 ¥10。", "凭证", "分配"):
             self.assertIn(field, dialogs[0][0])
         backup, = (self.root / "backup").glob("pre_historical_repair_*.db")
         self.assertEqual(export_backup_data(backup), damaged)
