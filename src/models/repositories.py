@@ -779,17 +779,54 @@ def list_product_batch_ids(conn: sqlite3.Connection, product_id: int) -> list[in
 
 
 def require_empty_import_target(conn: sqlite3.Connection) -> None:
+    _check_no_records(conn)
+
+
+def has_no_user_data(conn: sqlite3.Connection) -> bool:
+    """Source discovery only. Even a pristine auto-ledger is not a JSON import target."""
+    from src.models.finance_repository import BUSINESS_FLOW_CODE, BUSINESS_FLOW_NAME
+
+    flow_id = None
+    settings = conn.execute("SELECT enabled_at FROM finance_settings WHERE id=1").fetchone()
+    if settings and settings[0]:
+        flow = conn.execute(
+            "SELECT id FROM ledger_accounts WHERE code=? AND name=? AND is_system=0 "
+            "AND account_type='asset' AND is_active=1 AND deleted_at IS NULL",
+            (BUSINESS_FLOW_CODE, BUSINESS_FLOW_NAME),
+        ).fetchone()
+        if not flow:
+            return False
+        events = conn.execute(
+            "SELECT entity_type,entity_id,action,before_json,after_json,reason FROM audit_events LIMIT 2"
+        ).fetchall()
+        expected = json.dumps({"enabled_at": settings[0], "account_ids": [flow[0]], "business_flow": True},
+                              ensure_ascii=False)
+        if len(events) != 1 or tuple(events[0]) != ("finance_settings", 1, "initialize", None, expected, ""):
+            return False
+        flow_id = flow[0]
+    try:
+        _check_no_records(conn, flow_id=flow_id)
+    except ValueError:
+        return False
+    return True
+
+
+def _check_no_records(conn: sqlite3.Connection, *, flow_id=None) -> None:
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     for table in tables - {"sqlite_sequence", "schema_migrations", "finance_settings"}:
         if table == "ledger_accounts":
-            exists = conn.execute("SELECT 1 FROM ledger_accounts WHERE is_system=0 LIMIT 1").fetchone()
+            exists = conn.execute(
+                "SELECT 1 FROM ledger_accounts WHERE is_system=0 AND id IS NOT ? LIMIT 1", (flow_id,)
+            ).fetchone()
+        elif table == "audit_events" and flow_id is not None:
+            continue
         elif table == "finance_categories":
             exists = conn.execute("SELECT 1 FROM finance_categories WHERE is_system=0 LIMIT 1").fetchone()
         else:
             exists = conn.execute(f'SELECT 1 FROM "{table}" LIMIT 1').fetchone()
         if exists:
             raise ValueError("目标库非空；不支持合并导入，请使用完整备份恢复")
-    if "finance_settings" in tables and conn.execute("SELECT 1 FROM finance_settings WHERE enabled_at IS NOT NULL").fetchone():
+    if flow_id is None and "finance_settings" in tables and conn.execute("SELECT 1 FROM finance_settings WHERE enabled_at IS NOT NULL").fetchone():
         raise ValueError("目标库已启用财务；请使用完整备份恢复")
 
 

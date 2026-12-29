@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 from src import diagnostics
 from src.ui.inputs import MoneyEdit, guard_inputs
 from src.ui.diagnostic_dialog import error_dialog
@@ -14,7 +13,6 @@ from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDateEdit,
-    QDialog,
     QDialogButtonBox,
     QFormLayout,
     QLabel,
@@ -24,17 +22,15 @@ from PyQt6.QtWidgets import (
     QSpinBox,
     QTableWidget,
     QTableWidgetItem,
-    QVBoxLayout,
 )
 
 from src.models.finance_queries import (
-    get_finance_setup_state,
     list_finance_categories,
     list_financial_accounts,
 )
 from src.models.inventory_repository import normalize_sn_list
 from src.models.queries import list_customers, list_products, list_suppliers
-from src.services.finance_service import DEFAULT_ACCOUNT_NAMES
+from src.services.finance_service import FinanceService
 from src.services.exceptions import ServiceError
 from src.utils.money import format_yuan
 from src.utils.shipment_flow import inspect_sns, parse_sn_input
@@ -126,11 +122,6 @@ class BatchDialog(DraftDialog):
         self.settlement_combo = QComboBox()
         self.settlement_combo.addItem("赊购", "credit")
         self.settlement_combo.addItem("立即付款", "paid")
-        self.account_combo = QComboBox()
-        self.account_combo.addItem("—", None)
-        for account in list_financial_accounts(db_path=db_path):
-            self.account_combo.addItem(account["name"], account["id"])
-        _restore_last_account(self.account_combo)
         self.remark_edit = QLineEdit()
         self.sn_edit = QLineEdit()
         layout.addRow("采购单价：", self.price_spin)
@@ -139,7 +130,6 @@ class BatchDialog(DraftDialog):
         layout.addRow("供应商：", self.supplier_combo)
         layout.addRow(self.supplier_hint)
         layout.addRow("结算方式：", self.settlement_combo)
-        layout.addRow("付款账户：", self.account_combo)
         layout.addRow("备注：", self.remark_edit)
         layout.addRow("序列号：", self.sn_edit)
         self.sn_hint = QLabel()
@@ -151,8 +141,8 @@ class BatchDialog(DraftDialog):
         self.sn_edit.textChanged.connect(self._check_sns)
         self.quantity_spin.valueChanged.connect(self._check_sns)
         self._check_sns()
-        self.settlement_combo.currentIndexChanged.connect(self._sync_account)
-        self._sync_account()
+        self.settlement_combo.currentIndexChanged.connect(self._update_supplier_hint)
+        self._update_supplier_hint()
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok
             | QDialogButtonBox.StandardButton.Cancel
@@ -202,11 +192,6 @@ class BatchDialog(DraftDialog):
                     for i in range(self.supplier_combo.count()))
         self.supplier_hint.setText("保存时将新增供应商（以提交校验为准）" if name and not known else "")
 
-    def _sync_account(self):
-        paid = self.settlement_combo.currentData() == "paid"
-        self.account_combo.setEnabled(paid)
-        self._update_supplier_hint()
-
     def _accept(self):
         if not self.price_spin.check():
             return
@@ -230,14 +215,6 @@ class BatchDialog(DraftDialog):
             diagnostics.transaction_state.set(None)
             diagnostics.outcome.set(None)
             diagnostics.emit("action.started", "started", page="BatchDialog")
-        if (
-            self.settlement_combo.currentData() == "paid"
-            and self.account_combo.currentData() is None
-        ):
-            diagnostics.rejection()
-            self.account_combo.setFocus()
-            QMessageBox.warning(self, "提示", "立即付款必须选择资金账户")
-            return
         if (
             self.settlement_combo.currentData() == "credit"
             and not self.supplier_combo.currentText().strip()
@@ -269,12 +246,6 @@ class BatchDialog(DraftDialog):
             self.buttons.setEnabled(True)
         diagnostics.outcome.set(None)
         self._saved = True
-        if self.settlement_combo.currentData() == "paid":
-            # Preference failures must not turn an already committed receipt into a retry.
-            try:
-                _remember_account(self.account_combo)
-            except Exception:
-                logging.getLogger(__name__).exception("入库成功，但付款账户偏好保存失败")
         self.accept()
 
     def get_data(self):
@@ -294,63 +265,8 @@ class BatchDialog(DraftDialog):
             "selected_supplier_name": selection[1] if selection else None,
             "sn_list": ",".join(parse_sn_input(self.sn_edit.text(), deduplicate=False)),
             "settlement_mode": self.settlement_combo.currentData(),
-            "account_id": self.account_combo.currentData(),
-        }
-
-
-class FinanceSetupDialog(AmountDialog):
-    def __init__(self, parent=None, *, db_path=None):
-        super().__init__(parent)
-        self.setWindowTitle("启用经营记账")
-        self.resize(620, 480)
-        layout = QVBoxLayout(self)
-        state = get_finance_setup_state(db_path)
-        layout.addWidget(
-            QLabel(
-                "启用后，入库、出库和收付款将自动记账。\n"
-                f"期初应收：{format_yuan(state['opening_receivable_cents'])}；"
-                f"期初应付：{format_yuan(state['opening_payable_cents'])}；"
-                f"期初库存：{format_yuan(state['opening_inventory_cents'])}"
-            )
-        )
-        form = QFormLayout()
-        self.enabled_date = QDateEdit(QDate.currentDate())
-        self.enabled_date.setCalendarPopup(True)
-        form.addRow("财务启用日：", self.enabled_date)
-        layout.addLayout(form)
-        self.accounts_table = QTableWidget(len(DEFAULT_ACCOUNT_NAMES), 2)
-        self.accounts_table.setHorizontalHeaderLabels(["账户名称", "期初余额"])
-        for row, name in enumerate(DEFAULT_ACCOUNT_NAMES):
-            self.accounts_table.setItem(row, 0, QTableWidgetItem(name))
-            spin = _money_spin(allow_negative=True)
-            spin.setValue(0)
-            self.accounts_table.setCellWidget(row, 1, spin)
-        layout.addWidget(self.accounts_table)
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok
-            | QDialogButtonBox.StandardButton.Cancel
-        )
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
-
-    def get_data(self):
-        accounts = []
-        for row in range(self.accounts_table.rowCount()):
-            item = self.accounts_table.item(row, 0)
-            name = item.text().strip() if item else ""
-            if name:
-                accounts.append(
-                    {
-                        "name": name,
-                        "opening_yuan": self.accounts_table.cellWidget(
-                            row, 1
-                        ).value(),
-                    }
-                )
-        return {
-            "enabled_at": self.enabled_date.date().toString("yyyy-MM-dd"),
-            "accounts": accounts,
+            "account_id": (FinanceService(self.db_path).business_account_id()
+                           if self.settlement_combo.currentData() == "paid" else None),
         }
 
 
@@ -361,10 +277,7 @@ class ManualEntryDialog(AmountDialog):
         self.setWindowTitle("记收入" if kind == "income" else "记费用")
         layout = QFormLayout(self)
         self.amount_spin = _money_spin()
-        self.account_combo = QComboBox()
-        for row in list_financial_accounts(db_path=db_path):
-            self.account_combo.addItem(row["name"], row["id"])
-        _restore_last_account(self.account_combo)
+        self.db_path = db_path
         self.category_combo = QComboBox()
         for row in list_finance_categories(kind, db_path=db_path):
             self.category_combo.addItem(row["name"], row["id"])
@@ -383,7 +296,6 @@ class ManualEntryDialog(AmountDialog):
         self.quote_spin.setSpecialValueText("—")
         self.remark_edit = QLineEdit()
         layout.addRow("金额：", self.amount_spin)
-        layout.addRow("资金账户：", self.account_combo)
         layout.addRow("分类：", self.category_combo)
         layout.addRow("日期：", self.date_edit)
         layout.addRow("关联客户：", self.customer_combo)
@@ -399,10 +311,9 @@ class ManualEntryDialog(AmountDialog):
         layout.addRow(buttons)
 
     def get_data(self):
-        _remember_account(self.account_combo)
         return {
             "amount": self.amount_spin.value(),
-            "account_id": self.account_combo.currentData(),
+            "account_id": FinanceService(self.db_path).business_account_id(),
             "category_id": self.category_combo.currentData(),
             "entry_date": self.date_edit.date().toString("yyyy-MM-dd"),
             "customer_id": self.customer_combo.currentData(),
@@ -532,11 +443,6 @@ class ReturnDialog(DraftDialog):
         self.restock_check.setVisible(allow_restock)
         self.refund_spin = _money_spin()
         self.refund_spin.setValue(0)
-        self.account_combo = QComboBox()
-        self.account_combo.addItem("保留往来余额，不立即退款", None)
-        for row in list_financial_accounts(db_path=db_path):
-            self.account_combo.addItem(row["name"], row["id"])
-        _restore_last_account(self.account_combo)
         self.reason_edit = QLineEdit()
         layout.addRow("退货数量：", self.quantity_spin)
         layout.addRow("日期：", self.date_edit)
@@ -556,7 +462,7 @@ class ReturnDialog(DraftDialog):
             show_source_date(self.date_edit.date())
         layout.addRow(self.restock_check)
         layout.addRow("实际退款：", self.refund_spin)
-        layout.addRow("退款账户：", self.account_combo)
+        layout.addRow(QLabel("未实际退款请填 0，余款保留在往来中。"))
         layout.addRow("原因：", self.reason_edit)
         self.allocation_rows = []
         if allocations:
@@ -592,7 +498,7 @@ class ReturnDialog(DraftDialog):
         self.preview_label.setTextFormat(Qt.TextFormat.PlainText)
         self.preview_label.setMinimumHeight(4 * self.preview_label.fontMetrics().lineSpacing())
         for signal in (self.quantity_spin.valueChanged, self.date_edit.dateChanged,
-                       self.refund_spin.textChanged, self.account_combo.currentIndexChanged,
+                       self.refund_spin.textChanged,
                        self.restock_check.toggled):
             signal.connect(self._invalidate_preview)
         for _, spin, edit in self.allocation_rows:
@@ -634,9 +540,6 @@ class ReturnDialog(DraftDialog):
     def _confirm(self):
         if not self.refund_spin.check():
             return
-        if self.refund_spin.value() > 0 and self.account_combo.currentData() is None:
-            QMessageBox.warning(self, "提示", "实际退款必须选择资金账户")
-            return
         if not self.reason_edit.text().strip():
             QMessageBox.warning(self, "提示", "必须填写退货原因")
             return
@@ -670,7 +573,7 @@ class ReturnDialog(DraftDialog):
             from src.ui.payment_flow import check_spending
             from src.utils.money import yuan_to_cents
             try:
-                impact = preview_funds(self.db_path, self.account_combo.currentData(),
+                impact = preview_funds(self.db_path, FinanceService(self.db_path).business_account_id(),
                                        -yuan_to_cents(self.refund_spin.value(), strict=True))
                 self.funds_args = check_spending(self, impact)
                 if self.funds_args is None:
@@ -686,10 +589,6 @@ class ReturnDialog(DraftDialog):
                 diagnostics.handled(exc)
                 return
         self._saved = True
-        try:
-            _remember_account(self.account_combo)
-        except Exception:
-            logging.getLogger(__name__).exception("退货确认后账户偏好保存失败")
         self.accept()
 
     def _complete_return_scan(self):
@@ -755,7 +654,7 @@ class ReturnDialog(DraftDialog):
             self.preview_label.setText(
                 f"退供 {preview['quantity']} 台，退货金额 {format_yuan(preview['amount_cents'])}\n"
                 f"最多可收回 {format_yuan(preview['refund_limit_cents'])}\n"
-                f"本次账户收回 {format_yuan(preview['cash_refund_cents'])}，"
+                f"本次收回 {format_yuan(preview['cash_refund_cents'])}，"
                 f"本次转为预付 {format_yuan(preview['refund_limit_cents'] - preview['cash_refund_cents'])}"
             )
             return True
@@ -779,7 +678,8 @@ class ReturnDialog(DraftDialog):
             "date": self.date_edit.date().toString("yyyy-MM-dd"),
             "restock": self.restock_check.isChecked(),
             "refund": self.refund_spin.value(),
-            "account_id": self.account_combo.currentData(),
+            "account_id": (FinanceService(self.db_path).business_account_id()
+                           if self.refund_spin.value() > 0 else None),
             "reason": self.reason_edit.text().strip(),
             "restock_allocations": self._return_allocations(),
         }

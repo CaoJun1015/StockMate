@@ -215,7 +215,7 @@ class LinkedViews(_Base):
 
         def submit(dialog):
             dialog.amount.setText("600.01")
-            dialog.account.setCurrentIndex(dialog.account.findData(self.account))
+            self.assertFalse(hasattr(dialog, "account"))
             dialog.check.click()
             dialog.submit.click()
             return dialog.result()
@@ -227,7 +227,8 @@ class LinkedViews(_Base):
             self.assertEqual(msg.call_args.args[1], "记录已保存")
         self.unavailable(f)
         f.refresh_error.click()
-        self.balances(f, 10060001, 39999, 160000)
+        self.balances(f, 10000000, 39999, 160000)
+        self.assertEqual(f.dashboard_cards["cash_change"].text(), format_yuan(60001))
         self.assertEqual(self._count("payments"), 1)
         self.assertTrue(ReconciliationService(self.db).run().is_clean)
 

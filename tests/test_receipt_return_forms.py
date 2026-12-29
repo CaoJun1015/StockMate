@@ -7,6 +7,7 @@ from test_pending_regressions import _Base
 from src.models.queries import export_backup_data, list_batches, get_quote_detail
 from src.services.database_service import inspect_database_startup, StartupMode
 from src.services.exceptions import DataConflictError, ValidationError
+from src.services.finance_service import FinanceService
 from src.services.product_service import ProductService
 from src.ui.dialogs import ShipmentDialog
 from src.ui.finance_dialogs import BatchDialog, ReturnDialog
@@ -19,6 +20,7 @@ class ReceiptReturnForms(_Base):
 
     def setUp(self):
         super().setUp()
+        self.flow = FinanceService(self.db).prepare_business_ledger()
         self.supplier = self.parties.create(name="原供应商")
         self.batch = self.stock.receive_batch(product_id=self.product, supplier_id=self.supplier,
             purchase_price_cents=100000, quantity=10, date=self.day)
@@ -32,7 +34,8 @@ class ReceiptReturnForms(_Base):
         self.assertIn("无法办理采购退货", dlg.supplier_hint.text())
         dlg.supplier_combo.setCurrentIndex(dlg.supplier_combo.findData(self.supplier))
         self.assertFalse(dlg.supplier_hint.text())
-        dlg.account_combo.setCurrentIndex(dlg.account_combo.findData(self.account))
+        self.assertFalse(hasattr(dlg, "account_combo"))
+        self.assertEqual(dlg.get_data()["account_id"], self.flow)
         dlg.quantity_spin.setValue(2)
         dlg.sn_edit.setText("SN1234,SN1235")
         dlg.remark_edit.setText("保留原输入")
@@ -90,7 +93,8 @@ class ReceiptReturnForms(_Base):
         self.assertNotIn("早于", dlg.date_hint.text())
         dlg.quantity_spin.setValue(5)
         dlg.refund_spin.setText("5,000")
-        dlg.account_combo.setCurrentIndex(dlg.account_combo.findData(self.account))
+        self.assertFalse(hasattr(dlg, "account_combo"))
+        self.assertEqual(dlg.get_data()["account_id"], self.flow)
         dlg.reason_edit.setText("多台退供")
         ok = dlg.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok)
         with patch("src.ui.payment_flow.check_spending") as expense:

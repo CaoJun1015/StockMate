@@ -562,12 +562,13 @@ class Interaction(Sample):
         self.receipt(20001)
         def preview(data):
             return self.returns.preview_sale_return(q,quantity=1,restock=True,
-                refund_account_id=self.cash,cash_refund_cents=1001,restock_allocations=data["restock_allocations"])
+                refund_account_id=data["account_id"],cash_refund_cents=1001,restock_allocations=data["restock_allocations"])
         dialog = ReturnDialog("销售退货",db_path=self.db,allow_restock=True,
                               allocations=list_shipment_allocations(q,self.db),preview_callback=preview)
         dialog.reason_edit.setText("退一台")
         dialog.refund_spin.setText("10.01")
-        dialog.account_combo.setCurrentIndex(dialog.account_combo.findData(self.cash))
+        flow = self.finance.prepare_business_ledger()
+        self.assertEqual(dialog.get_data()["account_id"], flow)
         dialog.auto_sn_edit.setText("SERIAL1")
         QTest.keyClick(dialog.auto_sn_edit, Qt.Key.Key_Return)
         self.assertFalse(dialog.result())

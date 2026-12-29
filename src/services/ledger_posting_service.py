@@ -39,7 +39,7 @@ class LedgerPostingService:
         settings = get_finance_settings(conn, create=False)
         enabled_at = settings.get("enabled_at")
         if not enabled_at:
-            raise ValidationError("请先在账款管理中完成财务启用")
+            raise ValidationError("记账尚未就绪，请重新启动并检查对账结果")
         normalized = LedgerPostingService.validate_date(entry_date)
         if normalized < enabled_at:
             raise ValidationError(f"业务日期不能早于财务启用日 {enabled_at}")

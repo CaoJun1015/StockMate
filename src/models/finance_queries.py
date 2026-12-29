@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import date
 
 from src.models.connection import connect, read_snapshot
+from src.models.finance_repository import BUSINESS_FLOW_CODE
 from src.models.inventory_repository import duplicate_active_shipped_sns, normalize_sn_list
 
 def get_finance_setup_state(db_path=None, *, conn=None) -> dict:
@@ -61,10 +62,10 @@ def list_financial_accounts(
                        COALESCE(SUM(l.debit_cents-l.credit_cents),0) AS balance_cents
                 FROM ledger_accounts a
                 LEFT JOIN ledger_lines l ON l.account_id=a.id
-                WHERE a.is_system=0 AND a.deleted_at IS NULL {active}
+                WHERE a.is_system=0 AND a.deleted_at IS NULL AND a.code<>? {active}
                 GROUP BY a.id
                 ORDER BY a.is_active DESC,a.id
-                """
+                """, (BUSINESS_FLOW_CODE,)
             ).fetchall()
         ]
 
@@ -143,8 +144,8 @@ def get_finance_dashboard(
             SELECT COALESCE(SUM(l.debit_cents-l.credit_cents),0)
             FROM ledger_lines l
             JOIN ledger_accounts a ON a.id=l.account_id
-            WHERE a.is_system=0 AND a.deleted_at IS NULL
-            """
+            WHERE a.is_system=0 AND a.deleted_at IS NULL AND a.code<>?
+            """, (BUSINESS_FLOW_CODE,)
         ).fetchone()[0]
         customers = counterparty_rows(conn, "customer")
         suppliers = counterparty_rows(conn, "supplier")

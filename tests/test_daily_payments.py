@@ -260,25 +260,24 @@ class DailyPayments(unittest.TestCase):
         self.assertEqual(self.pay.payment_detail(new)["original"]["funds"]["after_cents"], other.after_cents)
         self.clean()
 
-    def test_negative_dialog_and_duplicate_click(self):
+    def test_business_flow_no_wallet_warning_and_duplicate_click(self):
         dialog = PaymentDialog(None, self.pay, customer=False, owner_id=self.supplier)
-        dialog.account.setCurrentIndex(dialog.account.findData(self.cash))
+        flow = self.finance.prepare_business_ledger()
+        self.assertFalse(hasattr(dialog, "account"))
         dialog.day.setDate(QDate(2026, 12, 11))
         dialog.amount.setText("1000.00")
         dialog.calculate()
-        self.assertEqual(dialog.preview.funds.after_cents, 0)
+        self.assertEqual(dialog.preview.funds.account_id, flow)
+        self.assertEqual(dialog.preview.funds.after_cents, -100000)
         dialog.amount.setText("1000.01")
         self.assertFalse(dialog.submit.isEnabled())
         dialog.calculate()
-        state = self.state()
-        with patch("src.ui.payment_flow.confirm_negative", return_value=False):
-            dialog.commit()
-        self.assertEqual(state, self.state())
-        with patch("src.ui.payment_flow.confirm_negative", return_value=True), patch("src.ui.payment_flow._remember_account"):
+        with patch("src.ui.payment_flow.confirm_negative") as warning:
             dialog.commit()
             dialog.commit()
+            warning.assert_not_called()
         self.assertEqual(len(self.state()["payments"]), 1)
-        self.assertTrue(self.pay.payment_detail(dialog.saved_id)["original"]["negative_confirmed"])
+        self.assertFalse(self.pay.payment_detail(dialog.saved_id)["original"]["negative_confirmed"])
         self.clean()
 
     def test_receipt_missing_evidence_and_no_open_items(self):
@@ -337,9 +336,11 @@ class DailyPayments(unittest.TestCase):
         focus = self.sale(60000)
         dialog = PaymentDialog(None, self.pay, customer=True, owner_id=self.customer, quote_id=focus)
         dialog.day.setDate(QDate(2026, 12, 11))
-        dialog.account.setCurrentIndex(dialog.account.findData(self.cash))
+        flow = self.finance.prepare_business_ledger()
+        self.assertFalse(hasattr(dialog, "account"))
         dialog.amount.setText("200")
         dialog.calculate()
+        self.assertEqual(dialog.preview.funds.account_id, flow)
         self.assertEqual(dialog.preview.rows[1].amount_cents, 0)
         write = self.pay.receive_customer_payment
         keys = []
@@ -352,7 +353,7 @@ class DailyPayments(unittest.TestCase):
             return result
 
         with patch.object(self.pay, "receive_customer_payment", side_effect=interrupted), \
-                patch("src.ui.document_submission.QMessageBox") as box, patch("src.ui.payment_flow._remember_account"):
+                patch("src.ui.document_submission.QMessageBox") as box:
             box.return_value.clickedButton.return_value = box.return_value.addButton.return_value
             dialog.commit()
         self.assertEqual(keys, [dialog.request_key, dialog.request_key])

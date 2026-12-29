@@ -10,6 +10,18 @@ import sqlite3
 from typing import Any
 
 
+BUSINESS_FLOW_CODE = "FUNDS:BUSINESS_FLOW"
+BUSINESS_FLOW_NAME = "业务收支"
+
+
+def has_ledger_entries(conn: sqlite3.Connection) -> bool:
+    return conn.execute("SELECT 1 FROM ledger_entries LIMIT 1").fetchone() is not None
+
+
+def nonzero_customer_balances(conn: sqlite3.Connection) -> dict[int, int]:
+    return dict(conn.execute("SELECT id, balance_cents FROM customers WHERE balance_cents<>0"))
+
+
 def _dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
     return dict(row) if row is not None else None
 

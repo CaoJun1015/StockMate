@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from contextlib import closing, contextmanager, ExitStack
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from enum import Enum
 from pathlib import Path
 from tempfile import TemporaryDirectory, mkdtemp
@@ -27,9 +27,12 @@ from src.models.migrations import (
 )
 from src.models.schema import SCHEMA_VERSION
 from src.models.database_overview import read_overview
-from src.models.repositories import require_empty_import_target
+from src.models.repositories import has_no_user_data, require_empty_import_target
+from src.services.exceptions import ServiceError
+from src.services.finance_service import FinanceService
 from src.services.historical_repair_service import HistoricalRepairService
 from src.services.reconciliation_service import (
+    ReconciliationIssue,
     ReconciliationReport,
     ReconciliationService,
 )
@@ -51,11 +54,8 @@ def current_database_is_empty(path):
     with closing(connect(path, read_only=True)) as conn:
         if conn.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
             return False
-        try:
-            require_empty_import_target(conn)
-        except ValueError:
-            return False
-    return True
+        conn.execute("BEGIN")
+        return has_no_user_data(conn)
 
 
 class StartupMode(Enum):
@@ -163,10 +163,24 @@ class BackupStatus:
         return backup
 
 
+def prepare_desktop_startup(path, status=None):
+    """Keep history accessible if opening checks discover conflicting business facts."""
+    assessment = inspect_database_startup(path)
+    if assessment.mode is not StartupMode.NORMAL:
+        return assessment, None
+    try:
+        return assessment, finish_normal_startup(assessment, status)
+    except ServiceError as exc:
+        issue = ReconciliationIssue("BUSINESS_LEDGER", str(exc), "finance_settings", 1)
+        report = replace(assessment.report, issues=(*assessment.report.issues, issue))
+        return replace(assessment, mode=StartupMode.READ_ONLY, report=report), None
+
+
 def finish_normal_startup(assessment: StartupAssessment, status=None) -> str:
     if assessment.mode is not StartupMode.NORMAL:
         raise DatabaseRestoreError("业务库尚未通过启动对账")
     require_no_pending_restore(assessment.path)
+    FinanceService(assessment.path).prepare_business_ledger()
     note = "自动对账通过"
     if assessment.report and assessment.report.notices:
         note = f"对账有 {len(assessment.report.notices)} 条提示，请在每日核账中查看自动对账"

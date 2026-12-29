@@ -12,6 +12,7 @@ from src.services.posting_guard import (
 )
 from src.models.connection import connect, transaction
 from src.models.finance_repository import (
+    BUSINESS_FLOW_CODE,
     account_balance_cents,
     add_supplier_payment_allocation,
     find_ledger_entry_by_key,
@@ -83,7 +84,8 @@ def _funds(conn, account, amount, customer, original=None):
     if not -2**63 <= after < 2**63:
         raise ValidationError(f"资金账户 #{account['id']} 变动后超出整数分范围")
     return FundsImpact(account["id"], account["name"], before, after, amount,
-                       original["id"] if original else None, restored)
+                       original["id"] if original else None, restored,
+                       business_flow=account["code"] == BUSINESS_FLOW_CODE)
 
 
 def _plan(conn, customer, owner_id, amount, quote_id=None):
@@ -294,7 +296,8 @@ class PaymentService:
                                     account_id, remark, expected_preview.quote_id if expected_preview else None)
             if expected_preview is not None and preview != expected_preview:
                 raise PreviewChanged(preview)
-            if expected_preview and preview.funds.after_cents < 0 and not confirm_negative:
+            if (expected_preview and not preview.funds.business_flow
+                    and preview.funds.after_cents < 0 and not confirm_negative):
                 raise ValidationError("付款后余额为负，请确认后继续")
             payment_id = insert_payment(
                 conn,
@@ -512,7 +515,7 @@ class PaymentService:
             if expected_funds is not None:
                 if impact != expected_funds:
                     raise PreviewChanged(impact)
-                if not customer and impact.after_cents < 0 and not confirm_negative:
+                if not customer and not impact.business_flow and impact.after_cents < 0 and not confirm_negative:
                     raise ValidationError("更正后余额为负，请确认后继续")
             self._void_in_transaction(conn, payment_id, reason, pay_date)
             replacement_id = insert_payment(

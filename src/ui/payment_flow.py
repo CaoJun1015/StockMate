@@ -11,7 +11,7 @@ from PyQt6.QtWidgets import (
 )
 
 from src import diagnostics
-from src.models.finance_queries import list_financial_accounts
+from src.models.finance_repository import BUSINESS_FLOW_NAME
 from src.models.daily_queries import read_source_document
 from src.models.queries import get_customer, get_supplier
 from src.services.exceptions import ServiceError, ValidationError
@@ -19,7 +19,7 @@ from src.services.payment_service import PreviewChanged
 from src.models.connection import get_database_path
 from src.ui.data_center import _fill, _history, _label, _table
 from src.ui.document_submission import refresh_saved_document, submit_document, UnknownSubmission
-from src.ui.finance_dialogs import _remember_account, _restore_last_account
+from src.services.finance_service import FinanceService
 from src.utils.money import cents_to_decimal, format_yuan, yuan_to_cents
 
 
@@ -38,6 +38,8 @@ def parse_amount(text):
 
 
 def _impact_text(funds):
+    if funds.business_flow:
+        return f"本次金额 {money(funds.amount_cents)}"
     restored = f"　原单冲回 {money(funds.restored_cents)}" if funds.restored_cents else ""
     return (f"{funds.account_name}　当前 {money(funds.before_cents)}{restored}　"
             f"本次 {money(funds.amount_cents)}　预计余额 {money(funds.after_cents)}")
@@ -61,6 +63,8 @@ def confirm_negative(parent, funds):
 
 
 def check_spending(parent, impact, *, adjustment=False):
+    if impact.business_flow and not adjustment:
+        return dict(expected_funds=impact)
     negative = impact.after_cents < 0 and impact.after_cents < impact.before_cents
     if adjustment:
         message = (f"资金账户　{impact.account_name}\n调整前　{money(impact.before_cents)}\n"
@@ -110,26 +114,21 @@ class PaymentDialog(DraftDialog):
         self.amount = MoneyEdit()
         self.amount.clear()
         self.amount.setPlaceholderText("例如 2500 或 2,500")
-        self.account = QComboBox()
-        for row in list_financial_accounts(db_path=service.db_path):
-            self.account.addItem(row["name"], row["id"])
-        _restore_last_account(self.account)
         self.day = QDateEdit(QDate.currentDate())
         self.day.setCalendarPopup(True)
         self.day.setDisplayFormat("yyyy-MM-dd")
         self.remark = QLineEdit()
-        for label, field in (("金额（元）", self.amount), ("资金账户", self.account),
+        for label, field in (("金额（元）", self.amount),
                              ("业务日期", self.day), ("备注", self.remark)):
             form.addRow(label, field)
         if payment:
             self.amount.setText(str(cents_to_decimal(payment["amount_cents"])))
-            self.account.setCurrentIndex(self.account.findData(payment["account_id"]))
             self.day.setDate(QDate.fromString(payment["pay_date"], "yyyy-MM-dd"))
             self.remark.setText(payment["remark"] or "")
             self.reason = QLineEdit()
             form.addRow("更正原因", self.reason)
             name = payment["customer_name"] if customer else payment["supplier_name"]
-            self.party.setText(f"原流水 #{payment['id']}　{name} #{owner_id}　原账户 {payment['method']}")
+            self.party.setText(f"原流水 #{payment['id']}　{name} #{owner_id}　原金额 {money(payment['amount_cents'])}")
             self.reason.textChanged.connect(self.invalidate)
         else:
             self.table = _table(["报价" if customer else "采购批次", "分配前待结", "本次分配", "分配后待结"])
@@ -140,7 +139,7 @@ class PaymentDialog(DraftDialog):
         layout.addWidget(self.message)
         buttons = QHBoxLayout()
         layout.addLayout(buttons)
-        self.check = QPushButton("核对账户变化" if payment else "预览分配")
+        self.check = QPushButton("核对更正金额" if payment else "预览分配")
         self.submit = QPushButton("确认更正" if payment else "确认" + title)
         self.submit.setObjectName("primaryBtn")
         self.submit.setStyleSheet("QPushButton:disabled {background:#e2e8f0;color:#64748b;border-color:#cbd5e1}")
@@ -151,7 +150,7 @@ class PaymentDialog(DraftDialog):
         self.check.clicked.connect(self.calculate)
         self.submit.clicked.connect(self.commit)
         cancel.clicked.connect(self.reject)
-        for signal in (self.amount.textChanged, self.account.currentIndexChanged,
+        for signal in (self.amount.textChanged,
                        self.day.dateChanged, self.remark.textChanged):
             signal.connect(self.invalidate)
         from src.ui.inputs import guard_inputs
@@ -173,15 +172,14 @@ class PaymentDialog(DraftDialog):
     def calculate(self):
         self.invalidate()
         try:
-            data = dict(amount_cents=parse_amount(self.amount.text()), account_id=self.account.currentData(),
+            data = dict(amount_cents=parse_amount(self.amount.text()),
+                        account_id=FinanceService(self.service.db_path).business_account_id(),
                         pay_date=self.day.date().toString("yyyy-MM-dd"))
-            if data["account_id"] is None:
-                raise ValidationError("请选择有效的资金账户。")
             if self.payment:
                 if not self.reason.text().strip():
                     raise ValidationError("请填写更正原因。")
                 preview = self.service.preview_correction(self.payment["id"], **data)
-                self.message.setText(_impact_text(preview))
+                self.message.setText(f"原流水将冲回，更正后记入业务收支。{_impact_text(preview)}")
             else:
                 data["remark"] = self.remark.text().strip()
                 preview = (self.service.preview_customer_payment(self.owner_id, quote_id=self.quote_id, **data)
@@ -206,9 +204,9 @@ class PaymentDialog(DraftDialog):
                 prefix = "无可结项，全额转为" if preview.unapplied_cents == data["amount_cents"] else "本次新增"
                 self.message.setText(f"{prefix}{extra} {money(preview.unapplied_cents)}\n{_impact_text(preview.funds)}")
             funds = preview if self.payment else preview.funds
-            color = "#b42318" if not self.customer and funds.after_cents < 0 else "#155e75"
+            color = "#b42318" if not funds.business_flow and not self.customer and funds.after_cents < 0 else "#155e75"
             self.message.setStyleSheet(f"color:{color};font-weight:bold;padding:4px 0")
-            self.data = dict(data, method=self.account.currentText(), remark=self.remark.text().strip())
+            self.data = dict(data, method=BUSINESS_FLOW_NAME, remark=self.remark.text().strip())
             self.preview = preview
             self.submit.setEnabled(True)
         except ServiceError as exc:
@@ -226,7 +224,7 @@ class PaymentDialog(DraftDialog):
         self.submit.setEnabled(False)
         try:
             impact = self.preview if self.payment else self.preview.funds
-            negative = not self.customer and impact.after_cents < 0
+            negative = not impact.business_flow and not self.customer and impact.after_cents < 0
             if negative and not confirm_negative(self, impact):
                 return
             if self.payment:
@@ -264,10 +262,6 @@ class PaymentDialog(DraftDialog):
             self.busy = False
             self.submit.setText(normal)
             self.submit.setEnabled(bool(self.preview and not self.saved_id))
-        try:
-            _remember_account(self.account)
-        except Exception as exc:
-            diagnostics.handled(exc)
         self.accept()
 
 

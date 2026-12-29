@@ -300,7 +300,7 @@ def export_finance_to_excel(
         "经营总览",
         ["指标", "金额（元）"],
         [
-            ["资金总额", excel_yuan(dashboard["funds_cents"])],
+            *([["原资金账户合计", excel_yuan(dashboard["funds_cents"])]] if data["accounts"] else []),
             ["客户应收", excel_yuan(dashboard["receivable_cents"])],
             ["客户预收", excel_yuan(dashboard["customer_advance_cents"])],
             ["供应商应付", excel_yuan(dashboard["payable_cents"])],
@@ -310,21 +310,22 @@ def export_finance_to_excel(
             ["毛利润", excel_yuan(dashboard["gross_profit_cents"])],
             ["费用", excel_yuan(dashboard["expense_cents"])],
             ["净利润", excel_yuan(dashboard["net_profit_cents"])],
-            ["资金净变化", excel_yuan(dashboard["cash_change_cents"])],
+            ["期间净收支", excel_yuan(dashboard["cash_change_cents"])],
         ],
     )
-    sheet(
-        "资金账户",
-        ["账户", "余额（元）", "状态"],
-        [
+    if data["accounts"]:
+        sheet(
+            "资金账户",
+            ["账户", "余额（元）", "状态"],
             [
-                row["name"],
-                excel_yuan(row["balance_cents"]),
-                "正常" if row["is_active"] else "已停用",
-            ]
-            for row in data["accounts"]
-        ],
-    )
+                [
+                    row["name"],
+                    excel_yuan(row["balance_cents"]),
+                    "正常" if row["is_active"] else "已停用",
+                ]
+                for row in data["accounts"]
+            ],
+        )
     sheet(
         "账户流水",
         ["日期", "账户", "类型", "关联对象", "收入（元）", "支出（元）", "状态", "备注/原因"],

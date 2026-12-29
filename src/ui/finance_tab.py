@@ -45,7 +45,6 @@ from src.services.finance_service import FinanceService
 from src.services.payment_service import PaymentService
 from src.ui.finance_dialogs import (
     AdjustmentDialog,
-    FinanceSetupDialog,
     ManualEntryDialog,
     TransferDialog,
 )
@@ -93,17 +92,6 @@ class FinanceTab(QWidget):
         self.refresh_error.clicked.connect(self.refresh)
         self.refresh_error.hide()
         root.addWidget(self.refresh_error)
-        self.setup_banner = QWidget()
-        setup_layout = QHBoxLayout(self.setup_banner)
-        self.setup_label = QLabel("经营记账尚未启用，业务写操作将被保护。")
-        self.setup_button = QPushButton("启用经营记账")
-        self.setup_button.setObjectName("primaryBtn")
-        self.setup_button.clicked.connect(self._setup_finance)
-        setup_layout.addWidget(self.setup_label)
-        setup_layout.addStretch()
-        setup_layout.addWidget(self.setup_button)
-        root.addWidget(self.setup_banner)
-
         daily = QPushButton("每日业务流水")
         daily.setObjectName("primaryBtn")
         daily.clicked.connect(lambda: DailyFlow(self, self.db_path).exec())
@@ -115,6 +103,7 @@ class FinanceTab(QWidget):
         self._build_counterparty_page()
         self._build_profit_page()
         self._build_audit_page()
+        self.section_tabs.setCurrentIndex(2)
         # MainWindow aliases remain for one local compatibility cycle.
         self.payment_flow_table = self.daily_table
         self.refresh_payable_btn = self.refresh_receivable_btn
@@ -146,7 +135,6 @@ class FinanceTab(QWidget):
         layout.addLayout(filters)
         grid = QGridLayout()
         cards = (
-            ("funds", "资金总额"),
             ("receivable", "客户应收"),
             ("customer_advance", "客户预收"),
             ("payable", "供应商应付"),
@@ -155,7 +143,8 @@ class FinanceTab(QWidget):
             ("gross_profit", "毛利润"),
             ("expense", "期间费用"),
             ("net_profit", "净利润"),
-            ("cash_change", "资金净变化"),
+            ("cash_change", "期间净收支"),
+            ("funds", "原资金账户合计"),
         )
         self.dashboard_cards = {}
         for index, (key, title) in enumerate(cards):
@@ -180,11 +169,6 @@ class FinanceTab(QWidget):
         for text, handler, style in (
             ("记收入", lambda: self._manual_entry("income"), "primaryBtn"),
             ("记费用", lambda: self._manual_entry("expense"), "warningBtn"),
-            ("账户转账", self._transfer, "ghostBtn"),
-            ("资金调整", lambda: self._adjust(False), "ghostBtn"),
-            ("账户核对", lambda: self._adjust(True), "ghostBtn"),
-            ("新增账户", self._add_account, "ghostBtn"),
-            ("停用/启用账户", self._toggle_account, "ghostBtn"),
             ("新增分类", self._add_category, "ghostBtn"),
             ("停用/启用分类", self._toggle_category, "ghostBtn"),
         ):
@@ -194,10 +178,34 @@ class FinanceTab(QWidget):
             self._requires_data.append(button)
             toolbar.addWidget(button)
         toolbar.addStretch()
+        self.wallet_toggle = QPushButton("原资金账户管理")
+        self.wallet_toggle.setCheckable(True)
+        self.wallet_toggle.hide()
+        toolbar.addWidget(self.wallet_toggle)
         layout.addLayout(toolbar)
+        self.wallet_panel = QWidget()
+        self.wallet_panel.hide()
+        self.wallet_toggle.toggled.connect(self.wallet_panel.setVisible)
+        wallet_layout = QVBoxLayout(self.wallet_panel)
+        wallet_layout.addWidget(QLabel("这里只列出原资金账户。新的日常收支统一记在业务收支中。"))
+        actions = QHBoxLayout()
+        for text, handler in (
+            ("账户转账", self._transfer),
+            ("资金调整", lambda: self._adjust(False)),
+            ("账户核对", lambda: self._adjust(True)),
+            ("新增账户", self._add_account),
+            ("停用/启用账户", self._toggle_account),
+        ):
+            button = QPushButton(text)
+            button.setObjectName("ghostBtn")
+            button.clicked.connect(handler)
+            self._requires_data.append(button)
+            actions.addWidget(button)
+        wallet_layout.addLayout(actions)
         self.accounts_table = self._table(["账户", "余额", "状态"])
-        self.accounts_table.setMaximumHeight(180)
-        layout.addWidget(self.accounts_table)
+        self.accounts_table.setMaximumHeight(150)
+        wallet_layout.addWidget(self.accounts_table)
+        layout.addWidget(self.wallet_panel)
         self.daily_table = self._table(
             ["ID", "日期", "类型", "对象", "资金变化", "状态", "备注"]
         )
@@ -376,7 +384,8 @@ class FinanceTab(QWidget):
 
     def invalidate_refresh(self):
         self._clear_finance()
-        self.setup_banner.hide()
+        self.wallet_toggle.setChecked(False)
+        self.wallet_toggle.hide()
         self.refresh_error.show()
         for button in self._requires_data:
             button.setEnabled(False)
@@ -388,23 +397,14 @@ class FinanceTab(QWidget):
             daily=self._range(self.daily_from, self.daily_to), profit=self._profit_filters(),
             audit=self._audit_filters(), include_settled=self.include_settled.isChecked(),
         )
-        state = data["state"]
-        self.setup_banner.setVisible(not state["enabled"])
-        self.section_tabs.setEnabled(state["enabled"])
-        if not state["enabled"]:
-            self._clear_finance()
-            self.setup_label.setText(
-                "经营记账尚未启用："
-                f"待建立期初应收 {format_yuan(state['opening_receivable_cents'])}，"
-                f"期初应付 {format_yuan(state['opening_payable_cents'])}。"
-            )
-        else:
-            self._show_dashboard(data["dashboard"])
-            self._show_accounts(data["accounts"])
-            self._fill_entry_table(self.daily_table, data["daily"], audit=False)
-            self._show_counterparties(data)
-            self._show_profit(data["profit"])
-            self._fill_entry_table(self.audit_table, data["audit"], audit=True)
+        if not data["state"]["enabled"]:
+            raise ValidationError("记账尚未就绪，请重新启动并检查对账结果。")
+        self._show_dashboard(data["dashboard"])
+        self._show_accounts(data["accounts"])
+        self._fill_entry_table(self.daily_table, data["daily"], audit=False)
+        self._show_counterparties(data)
+        self._show_profit(data["profit"])
+        self._fill_entry_table(self.audit_table, data["audit"], audit=True)
         self.refresh_error.hide()
         for button in self._requires_data:
             button.setEnabled(True)
@@ -425,6 +425,10 @@ class FinanceTab(QWidget):
         )
 
     def _show_accounts(self, rows):
+        if not rows:
+            self.wallet_toggle.setChecked(False)
+        self.wallet_toggle.setVisible(bool(rows))
+        self.dashboard_cards["funds"].parentWidget().setVisible(bool(rows))
         with refreshing_table(self.accounts_table, key_column=0):
             self.accounts_table.setRowCount(len(rows))
             for index, row in enumerate(rows):
@@ -551,25 +555,6 @@ class FinanceTab(QWidget):
                 for column, value in enumerate(values):
                     table.setItem(index, column, table_item(value))
 
-    def _setup_finance(self):
-        dialog = FinanceSetupDialog(self, db_path=self.db_path)
-        if not dialog.exec():
-            return
-        data = dialog.get_data()
-        accounts = [
-            {
-                "name": row["name"],
-                "opening_balance_cents": yuan_to_cents(row["opening_yuan"]),
-            }
-            for row in data["accounts"]
-        ]
-        try:
-            self.finance_service.initialize_finance(data["enabled_at"], accounts)
-        except ServiceError as exc:
-            QMessageBox.warning(self, "启用失败", str(exc))
-            return
-        self._changed("经营记账已启用")
-
     def _post_form(self, dialog, kind, message):
         from src.ui.payment_flow import check_spending
         from src.services.funds import preview_funds
@@ -582,10 +567,10 @@ class FinanceTab(QWidget):
                   "reconcile": self.finance_service.reconcile_account}
         operation_id = uuid4().hex
         while dialog.exec():
-            data = dialog.get_data()
-            amount = yuan_to_cents(data.pop("amount"), strict=True)
-            funds = {}
             try:
+                data = dialog.get_data()
+                amount = yuan_to_cents(data.pop("amount"), strict=True)
+                funds = {}
                 if kind != "income":
                     adjustment = kind in ("adjust", "reconcile")
                     account_id = data["from_account_id" if kind == "transfer" else "account_id"]

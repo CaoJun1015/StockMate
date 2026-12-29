@@ -177,9 +177,6 @@ class Keys(QObject):
             if not f.refresh_error.isHidden():
                 f.refresh_error.setFocus()
                 return
-            if not f.setup_banner.isHidden():
-                m.statusBar().showMessage("请先启用经营记账。",3000)
-                return
             if obj in (f.receivable_table,f.payable_table):
                 customer = obj is f.receivable_table
                 if key_at(obj):
@@ -192,5 +189,6 @@ class Keys(QObject):
             menu.addAction("供应商付款",lambda:f._choose_party(False))
             menu.addAction("记收入",lambda:f._manual_entry("income"))
             menu.addAction("记费用",lambda:f._manual_entry("expense"))
-            menu.addAction("账户转账",f._transfer)
+            if f.wallet_panel.isVisible():
+                menu.addAction("账户转账",f._transfer)
             menu.exec(obj.mapToGlobal(obj.rect().center()))

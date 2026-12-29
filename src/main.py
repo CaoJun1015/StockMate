@@ -28,7 +28,7 @@ from PyQt6.QtGui import QAction, QClipboard, QColor
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 
 from src.services.database_service import (
-    BackupStatus, StartupAssessment, StartupMode, finish_normal_startup, initialize_database, inspect_database_startup,
+    BackupStatus, StartupAssessment, StartupMode, initialize_database, inspect_database_startup, prepare_desktop_startup,
 )
 from src import diagnostics
 from src.instance_lock import acquire, InstanceBusy
@@ -95,6 +95,8 @@ class MainWindow(QMainWindow):
                 backup_status=self.regular_backup,
                 confirm_supplier_balance_repair=lambda balances: confirm_supplier_balance_repair(self, balances),
             )
+        from src.services.finance_service import FinanceService
+        FinanceService(self.db_path).prepare_business_ledger()
         self.backup_status = startup_message
 
         # 中心控件
@@ -885,14 +887,10 @@ def _open_workspace(app):
 
     status = BackupStatus()
 
-    def prepare():
-        assessment = inspect_database_startup(path)
-        if assessment.mode is not StartupMode.NORMAL:
-            return assessment, None
-        return assessment, finish_normal_startup(assessment, status)
-
     try:
-        assessment, message = wait_for_database(None, "正在检查数据、核对账本并验证备份…", prepare)
+        assessment, message = wait_for_database(
+            None, "正在检查数据、核对账本并验证备份…", lambda: prepare_desktop_startup(path, status)
+        )
     except Exception as exc:
         assessment = StartupAssessment(StartupMode.RECOVERY, path, failed_stage="启动检查", error=exc)
         return _run_restricted_startup(app, assessment)

@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+from datetime import date
+from pathlib import Path
 from uuid import uuid4
 
 from src.services.party_service import check_opening_parties
-from src.models.connection import transaction
+from src.models.connection import (
+    create_backup, get_database_path, read_snapshot, require_no_pending_restore, transaction,
+)
 from src.models.finance_repository import (
+    BUSINESS_FLOW_CODE, BUSINESS_FLOW_NAME,
+    get_ledger_account_by_code, has_ledger_entries, nonzero_customer_balances,
     add_supplier_payment_allocation,
     finance_setup_control_totals,
     find_ledger_entry_by_key,
@@ -40,9 +46,6 @@ from src.services.exceptions import (
     ValidationError,
 )
 from src.services.ledger_posting_service import LedgerPostingService
-
-
-DEFAULT_ACCOUNT_NAMES = ("微信", "支付宝", "银行卡", "现金", "其他")
 
 
 class FinanceService:
@@ -121,6 +124,66 @@ class FinanceService:
                 if remaining == 0:
                     break
 
+    @staticmethod
+    def _business_account(conn) -> int | None:
+        account = get_ledger_account_by_code(conn, BUSINESS_FLOW_CODE)
+        if not account:
+            return None
+        try:
+            LedgerPostingService.require_cash_account(conn, account["id"])
+        except ValidationError as exc:
+            raise ValidationError("业务收支科目已停用或状态异常，请核实原账本。") from exc
+        if not get_finance_settings(conn, create=False).get("enabled_at"):
+            raise DataConflictError("业务收支科目与账本状态不一致，请先核实历史数据。")
+        return account["id"]
+
+    def business_account_id(self) -> int:
+        """Read only. Opening, cancelling or previewing a form never initializes a ledger."""
+        with read_snapshot(self.db_path) as conn:
+            account_id = self._business_account(conn)
+            if account_id is None:
+                raise DataConflictError("业务收支尚未准备好，请重新启动并检查对账结果。")
+            return account_id
+
+    def prepare_business_ledger(self) -> int:
+        """Only for normal startup. Never select a real wallet by name or order."""
+        from src.services.reconciliation_service import ReconciliationService
+
+        path = Path(self.db_path or get_database_path()).resolve()
+        require_no_pending_restore(path)
+        with read_snapshot(path) as conn:
+            existing = self._business_account(conn)
+            if existing is not None:
+                return existing
+
+        def check(conn):
+            report = ReconciliationService(path).run(conn=conn, require_current=True)
+            if not report.is_clean:
+                raise DataConflictError("业务收支对账失败，已停止开账。\n" + report.format_text())
+
+        with transaction(path, immediate=True) as conn:
+            existing = self._business_account(conn)
+            if existing is not None:
+                return existing
+            check(conn)
+            enabled = get_finance_settings(conn, create=False).get("enabled_at")
+            if not enabled and has_ledger_entries(conn):
+                raise DataConflictError("未启用的账本已有凭证，请核实历史数据。")
+            backup = create_backup(path, prefix="pre_business_ledger", retain=False)
+            if backup is None:
+                raise OSError("记账准备前备份失败，已停止操作。")
+            if enabled:
+                account_id = insert_ledger_account(conn, code=BUSINESS_FLOW_CODE, name=BUSINESS_FLOW_NAME)
+                audit(conn, "ledger_accounts", account_id, "create",
+                      after={"code": BUSINESS_FLOW_CODE, "name": BUSINESS_FLOW_NAME},
+                      reason="简洁记账自动准备")
+            else:
+                (account_id,) = self._initialize_finance(
+                    conn, date.today().isoformat(), [{"name": BUSINESS_FLOW_NAME}], automatic=True,
+                )
+            check(conn)
+            return account_id
+
     def initialize_finance(
         self,
         enabled_at: str,
@@ -130,171 +193,186 @@ class FinanceService:
         if not accounts:
             raise ValidationError("至少需要一个资金账户")
         with transaction(self.db_path, immediate=True) as conn:
-            settings = get_finance_settings(conn)
-            if settings.get("enabled_at"):
-                raise DataConflictError("财务已经启用，不能重复初始化")
-            check_opening_parties(conn)
-            account_ids: list[int] = []
-            for index, item in enumerate(accounts):
-                name = str(item.get("name", "")).strip()
-                opening = item.get("opening_balance_cents", 0)
-                if not name:
-                    raise ValidationError("资金账户名称不能为空")
-                if isinstance(opening, bool) or not isinstance(opening, int):
-                    raise ValidationError("期初余额必须使用整数分")
-                account_id = insert_ledger_account(
-                    conn,
-                    code=f"FUNDS:{uuid4().hex}",
-                    name=name,
-                )
-                account_ids.append(account_id)
-                if opening:
-                    if opening > 0:
-                        lines = [
-                            {
-                                "account_id": account_id,
-                                "debit_cents": opening,
-                            },
-                            {
-                                "account_code": "OWNER_EQUITY",
-                                "credit_cents": opening,
-                            },
-                        ]
-                    else:
-                        amount = -opening
-                        lines = [
-                            {
-                                "account_code": "OWNER_EQUITY",
-                                "debit_cents": amount,
-                            },
-                            {
-                                "account_id": account_id,
-                                "credit_cents": amount,
-                            },
-                        ]
-                    LedgerPostingService.post(
-                        conn,
-                        entry_date=enabled_at,
-                        event_type="opening_funds",
-                        source_type="finance_setup",
-                        source_id=account_id,
-                        idempotency_key=f"finance-opening:account:{account_id}",
-                        lines=lines,
-                        remark=f"{name}期初余额",
-                    )
+            return self._initialize_finance(conn, enabled_at, accounts)
 
-            reset_customer_balances(conn)
-            for customer in list_open_customer_balances(conn):
-                set_customer_balance(
-                    conn,
-                    customer["customer_id"],
-                    customer["open_cents"],
-                )
-
-            for quote in list_open_receivable_quotes(conn):
+    def _initialize_finance(self, conn, enabled_at, accounts, *, automatic=False) -> list[int]:
+        settings = get_finance_settings(conn)
+        if settings.get("enabled_at"):
+            raise DataConflictError("财务已经启用，不能重复初始化")
+        check_opening_parties(conn)
+        account_ids: list[int] = []
+        for item in accounts:
+            name = str(item.get("name", "")).strip()
+            opening = item.get("opening_balance_cents", 0)
+            if not name:
+                raise ValidationError("资金账户名称不能为空")
+            if isinstance(opening, bool) or not isinstance(opening, int):
+                raise ValidationError("期初余额必须使用整数分")
+            account_id = insert_ledger_account(
+                conn,
+                code=BUSINESS_FLOW_CODE if automatic else f"FUNDS:{uuid4().hex}",
+                name=name,
+            )
+            account_ids.append(account_id)
+            if opening:
+                if opening > 0:
+                    lines = [
+                        {
+                            "account_id": account_id,
+                            "debit_cents": opening,
+                        },
+                        {
+                            "account_code": "OWNER_EQUITY",
+                            "credit_cents": opening,
+                        },
+                    ]
+                else:
+                    amount = -opening
+                    lines = [
+                        {
+                            "account_code": "OWNER_EQUITY",
+                            "debit_cents": amount,
+                        },
+                        {
+                            "account_id": account_id,
+                            "credit_cents": amount,
+                        },
+                    ]
                 LedgerPostingService.post(
                     conn,
                     entry_date=enabled_at,
-                    event_type="opening_receivable",
-                    source_type="finance_setup_quote",
-                    source_id=quote["id"],
-                    idempotency_key=f"finance-opening:quote:{quote['id']}",
+                    event_type="opening_funds",
+                    source_type="finance_setup",
+                    source_id=account_id,
+                    idempotency_key=f"finance-opening:account:{account_id}",
+                    lines=lines,
+                    remark=f"{name}期初余额",
+                )
+
+        opening = {row["customer_id"]: row["open_cents"] for row in list_open_customer_balances(conn)}
+        if automatic:
+            # A zero cache can predate financial accounting. Never clear or replace
+            # a nonzero historical amount that differs from the original sales.
+            existing = nonzero_customer_balances(conn)
+            for customer_id, amount in existing.items():
+                if amount != opening.get(customer_id, 0):
+                    raise DataConflictError(f"客户 #{customer_id} 的历史余额与未收销售不一致，已停止开账。")
+        else:
+            reset_customer_balances(conn)
+            existing = {}
+        for customer_id, amount in opening.items():
+            if customer_id not in existing:
+                set_customer_balance(conn, customer_id, amount)
+                if automatic:
+                    audit(conn, "customers", customer_id, "opening_balance",
+                          before={"balance_cents": 0}, after={"balance_cents": amount},
+                          reason="依据启用日前已出库未结销售建立期初")
+
+        for quote in list_open_receivable_quotes(conn):
+            LedgerPostingService.post(
+                conn,
+                entry_date=enabled_at,
+                event_type="opening_receivable",
+                source_type="finance_setup_quote",
+                source_id=quote["id"],
+                idempotency_key=f"finance-opening:quote:{quote['id']}",
+                lines=self._opening_lines(
+                    "AR",
+                    "OWNER_EQUITY",
+                    quote["open_cents"],
+                    customer_id=quote["customer_id"],
+                    quote_id=quote["id"],
+                ),
+            )
+
+        for supplier in list_nonzero_supplier_balances(conn):
+            amount = abs(supplier["balance_cents"])
+            if supplier["balance_cents"] > 0:
+                lines = self._opening_lines(
+                    "OWNER_EQUITY",
+                    "AP",
+                    amount,
+                    supplier_id=supplier["id"],
+                )
+            else:
+                lines = self._opening_lines(
+                    "AP",
+                    "OWNER_EQUITY",
+                    amount,
+                    supplier_id=supplier["id"],
+                )
+            LedgerPostingService.post(
+                conn,
+                entry_date=enabled_at,
+                event_type="opening_payable",
+                source_type="finance_setup_supplier",
+                source_id=supplier["id"],
+                idempotency_key=f"finance-opening:supplier:{supplier['id']}",
+                lines=lines,
+            )
+
+        for batch in list_opening_inventory_batches(conn):
+            amount = batch["remaining"] * batch["purchase_price_cents"]
+            if amount:
+                LedgerPostingService.post(
+                    conn,
+                    entry_date=enabled_at,
+                    event_type="opening_inventory",
+                    source_type="finance_setup_batch",
+                    source_id=batch["id"],
+                    idempotency_key=f"finance-opening:batch:{batch['id']}",
                     lines=self._opening_lines(
-                        "AR",
+                        "INVENTORY",
                         "OWNER_EQUITY",
-                        quote["open_cents"],
-                        customer_id=quote["customer_id"],
-                        quote_id=quote["id"],
+                        amount,
+                        batch_id=batch["id"],
                     ),
                 )
-
-            for supplier in list_nonzero_supplier_balances(conn):
-                amount = abs(supplier["balance_cents"])
-                if supplier["balance_cents"] > 0:
-                    lines = self._opening_lines(
-                        "OWNER_EQUITY",
-                        "AP",
-                        amount,
-                        supplier_id=supplier["id"],
-                    )
-                else:
-                    lines = self._opening_lines(
-                        "AP",
-                        "OWNER_EQUITY",
-                        amount,
-                        supplier_id=supplier["id"],
-                    )
-                LedgerPostingService.post(
-                    conn,
-                    entry_date=enabled_at,
-                    event_type="opening_payable",
-                    source_type="finance_setup_supplier",
-                    source_id=supplier["id"],
-                    idempotency_key=f"finance-opening:supplier:{supplier['id']}",
-                    lines=lines,
-                )
-
-            for batch in list_opening_inventory_batches(conn):
-                amount = batch["remaining"] * batch["purchase_price_cents"]
-                if amount:
-                    LedgerPostingService.post(
-                        conn,
-                        entry_date=enabled_at,
-                        event_type="opening_inventory",
-                        source_type="finance_setup_batch",
-                        source_id=batch["id"],
-                        idempotency_key=f"finance-opening:batch:{batch['id']}",
-                        lines=self._opening_lines(
-                            "INVENTORY",
-                            "OWNER_EQUITY",
-                            amount,
-                            batch_id=batch["id"],
-                        ),
-                    )
-            self._backfill_supplier_allocations(conn)
-            controls = finance_setup_control_totals(conn)
-            mismatches = []
-            for cache_key, ledger_key, label in (
-                (
-                    "customer_cache_cents",
-                    "customer_ledger_cents",
-                    "客户应收",
-                ),
-                (
-                    "supplier_cache_cents",
-                    "supplier_ledger_cents",
-                    "供应商应付",
-                ),
-                (
-                    "inventory_expected_cents",
-                    "inventory_ledger_cents",
-                    "库存",
-                ),
-            ):
-                if controls[cache_key] != controls[ledger_key]:
-                    mismatches.append(
-                        f"{label} {controls[cache_key]} != {controls[ledger_key]}"
-                    )
-            if controls["unbalanced_entries"]:
+        self._backfill_supplier_allocations(conn)
+        controls = finance_setup_control_totals(conn)
+        mismatches = []
+        for cache_key, ledger_key, label in (
+            (
+                "customer_cache_cents",
+                "customer_ledger_cents",
+                "客户应收",
+            ),
+            (
+                "supplier_cache_cents",
+                "supplier_ledger_cents",
+                "供应商应付",
+            ),
+            (
+                "inventory_expected_cents",
+                "inventory_ledger_cents",
+                "库存",
+            ),
+        ):
+            if controls[cache_key] != controls[ledger_key]:
                 mismatches.append(
-                    f"不平衡账本 {controls['unbalanced_entries']} 条"
+                    f"{label} {controls[cache_key]} != {controls[ledger_key]}"
                 )
-            if mismatches:
-                raise DataConflictError(
-                    "财务启用对账失败：" + "；".join(mismatches)
-                )
-            set_finance_enabled(conn, enabled_at)
-            audit(
-                conn,
-                "finance_settings",
-                1,
-                "initialize",
-                after={
-                    "enabled_at": enabled_at,
-                    "account_ids": account_ids,
-                },
+        if controls["unbalanced_entries"]:
+            mismatches.append(
+                f"不平衡账本 {controls['unbalanced_entries']} 条"
             )
-            return account_ids
+        if mismatches:
+            raise DataConflictError(
+                "财务启用对账失败：" + "；".join(mismatches)
+            )
+        set_finance_enabled(conn, enabled_at)
+        audit(
+            conn,
+            "finance_settings",
+            1,
+            "initialize",
+            after={
+                "enabled_at": enabled_at,
+                "account_ids": account_ids,
+                **({"business_flow": True} if automatic else {}),
+            },
+        )
+        return account_ids
 
     def create_account(
         self,
@@ -363,6 +441,7 @@ class FinanceService:
             account = get_ledger_account(conn, account_id)
             if not account or account["is_system"]:
                 raise NotFoundError("资金账户不存在")
+            self._require_wallet(account)
             update_ledger_account(
                 conn, account_id, name=name, is_active=is_active
             )
@@ -522,6 +601,11 @@ class FinanceService:
                 audit(conn, "ledger_entries", entry_id, "funds_preview", after=impact)
             return entry_id
 
+    @staticmethod
+    def _require_wallet(account):
+        if account["code"] == BUSINESS_FLOW_CODE:
+            raise ValidationError("业务收支为内部记账科目，不能手工修改、转账或调账。")
+
     def transfer(
         self,
         *,
@@ -543,8 +627,8 @@ class FinanceService:
             impact = {}
             if not find_ledger_entry_by_key(conn, key):
                 impact = verify_funds(impact_for(conn, from_account_id, -amount_cents), expected_funds, confirm_negative, adjustment=False)
-                LedgerPostingService.require_cash_account(conn, from_account_id)
-                LedgerPostingService.require_cash_account(conn, to_account_id)
+                self._require_wallet(LedgerPostingService.require_cash_account(conn, from_account_id))
+                self._require_wallet(LedgerPostingService.require_cash_account(conn, to_account_id))
             entry_id = LedgerPostingService.post(
                 conn,
                 entry_date=entry_date,
@@ -581,7 +665,7 @@ class FinanceService:
             impact = {}
             if not find_ledger_entry_by_key(conn, key):
                 impact = verify_funds(impact_for(conn, account_id, delta_cents), expected_funds, confirm_negative, adjustment=True)
-                LedgerPostingService.require_cash_account(conn, account_id)
+                self._require_wallet(LedgerPostingService.require_cash_account(conn, account_id))
             amount = abs(delta_cents)
             lines = (
                 [
@@ -619,6 +703,7 @@ class FinanceService:
     ) -> int | None:
         with transaction(self.db_path) as conn:
             LedgerPostingService.require_enabled(conn, entry_date)
+            self._require_wallet(LedgerPostingService.require_cash_account(conn, account_id))
             preview = impact_for(conn, account_id, actual_balance_cents, actual=True)
             impact = verify_funds(preview, expected_funds, confirm_negative, adjustment=True)
             delta = preview.after_cents - preview.before_cents
