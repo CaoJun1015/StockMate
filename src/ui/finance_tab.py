@@ -267,6 +267,8 @@ class FinanceTab(QWidget):
             table.setColumnWidth(5, 84)
             table.setColumnWidth(6, 80)
             table.setColumnWidth(8, 84)
+            # Put actions beside the party before Browse restores any custom layout.
+            header.moveSection(header.visualIndex(8), 1)
             table.verticalHeader().setDefaultSectionSize(36)
         layout.addWidget(self.receivable_table, 1, 0)
         layout.addWidget(self.payable_table, 3, 0)

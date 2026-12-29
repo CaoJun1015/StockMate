@@ -419,6 +419,22 @@ class LinkedViews(_Base):
         self.assertFalse(s.results.rowCount())
         self.assertFalse(s.actions)
 
+    def test_payment_actions_fit_small_window_and_respect_custom_layout(self):
+        self.w.resize(1100, 700)
+        f = self.finance()
+        self.app.processEvents()
+        for table in (f.receivable_table, f.payable_table):
+            header = table.horizontalHeader()
+            self.assertEqual(header.visualIndex(8), 1)
+            self.assertEqual(table.horizontalScrollBar().value(), 0)
+            for row in range(2):
+                self.assertTrue(table.viewport().rect().contains(table.cellWidget(row, 8).geometry()))
+            header.moveSection(1, 3)
+            f.refresh_receivable_btn.click()
+            self.assertEqual(header.visualIndex(8), 3)
+            table.browse.reset()
+            self.assertEqual(header.visualIndex(8), 1)
+
     def test_sorted_payment_buttons_and_selection_use_same_id(self):
         f = self.finance()
         before = export_backup_data(self.db)
