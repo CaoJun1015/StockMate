@@ -83,6 +83,8 @@ def viewer(parent):
     view.setReadOnly(True)
     layout.addWidget(view)
     cached = []
+    generation = 0
+    running = False
     def render():
         session = diag.session
         if not session:
@@ -95,19 +97,37 @@ def viewer(parent):
                           + ("记录受限" if session.restricted else "记录中") + "\n\n"
                           + "\n".join(line for line in lines if search.text() in line))
     def refresh():
+        nonlocal generation
+        generation += 1
+        cached.clear()
+        view.setPlainText("正在读取诊断日志…")
+        if not running:
+            load_latest()
+
+    def load_latest():
+        nonlocal running
+        request = generation
         session = diag.session
         if not session:
             render()
             return
         index = period.currentIndex()
-        def loaded(snapshot):
-            if period.currentIndex() != index:
-                return
-            cached[:] = snapshot[0]
-            render()
-        start_background_task(parent, f"diagnostic-view-{id(box)}-{index}",
+        running = True
+
+        def finished(snapshot):
+            nonlocal running
+            running = False
+            if request != generation:
+                load_latest()
+            elif snapshot is None:
+                view.setPlainText("无法读取诊断日志，请尝试导出诊断包。")
+            else:
+                cached[:] = snapshot[0]
+                render()
+
+        start_background_task(parent, f"diagnostic-view-{id(box)}-{request}",
                               lambda: session.snapshot(1 if index == 1 else 7, index == 2, limit=200),
-                              loaded, lambda _: view.setPlainText("无法读取诊断日志，请尝试导出诊断包。"))
+                              finished, lambda _: finished(None))
     search.textChanged.connect(render)
     period.currentIndexChanged.connect(refresh)
     def copy_error():
@@ -185,6 +205,15 @@ def refreshed(fn):
             diag.emit("refresh.completed", "failed", page=page, exc=exc, error_code="REFRESH_FAILED")
             if independent:
                 diag.emit("action.completed", "failed")
+            invalidate = getattr(widget, "invalidate_refresh", None)
+            if invalidate is not None:
+                widget.refresh_pending = True
+                invalidate()
+                # A manual reload has an inline retry. A save still needs its
+                # existing "already committed, retry reading only" dialog.
+                if independent:
+                    diag.handled(exc, "REFRESH_FAILED")
+                    return False
             raise
         else:
             duration = int((time.monotonic()-started)*1000)

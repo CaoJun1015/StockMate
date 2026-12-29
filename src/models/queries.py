@@ -82,9 +82,8 @@ def list_shipment_allocations(quote_id: int, db_path=None) -> list[dict]:
         conn.close()
 
 
-def list_products(keyword: str = "", db_path=None) -> list[dict]:
-    conn = connect(db_path, read_only=True)
-    try:
+def list_products(keyword: str = "", db_path=None, *, conn=None) -> list[dict]:
+    with read_snapshot(db_path, conn=conn) as conn:
         params: list[object] = []
         where = "p.deleted_at IS NULL"
         if keyword:
@@ -108,13 +107,10 @@ def list_products(keyword: str = "", db_path=None) -> list[dict]:
                 params,
             ).fetchall()
         ]
-    finally:
-        conn.close()
 
 
-def list_batches(product_id: int, db_path=None) -> list[dict]:
-    conn = connect(db_path, read_only=True)
-    try:
+def list_batches(product_id: int, db_path=None, *, conn=None) -> list[dict]:
+    with read_snapshot(db_path, conn=conn) as conn:
         return [
             dict(row)
             for row in conn.execute(
@@ -136,13 +132,10 @@ def list_batches(product_id: int, db_path=None) -> list[dict]:
                 (product_id,),
             ).fetchall()
         ]
-    finally:
-        conn.close()
 
 
-def list_customers(keyword: str = "", db_path=None) -> list[dict]:
-    conn = connect(db_path, read_only=True)
-    try:
+def list_customers(keyword: str = "", db_path=None, *, conn=None) -> list[dict]:
+    with read_snapshot(db_path, conn=conn) as conn:
         params: list[object] = []
         where = "deleted_at IS NULL"
         if keyword:
@@ -157,8 +150,16 @@ def list_customers(keyword: str = "", db_path=None) -> list[dict]:
                 params,
             ).fetchall()
         ]
-    finally:
-        conn.close()
+
+
+def product_list_snapshot(keyword, product_id, db_path=None):
+    """Use one stock snapshot for the model totals and its selected batch list."""
+    with read_snapshot(db_path) as conn:
+        products = list_products(keyword, conn=conn)
+        detail = None
+        if product_id is not None and any(p["id"] == product_id for p in products):
+            detail = (list_batches(product_id, conn=conn), list_customers(conn=conn))
+        return products, detail
 
 
 def get_customer(customer_id: int, db_path=None) -> dict | None:
@@ -225,9 +226,8 @@ def get_supplier(supplier_id: int, db_path=None) -> dict | None:
         conn.close()
 
 
-def get_supplier_purchase_history(supplier_id: int, db_path=None) -> list[dict]:
-    conn = connect(db_path, read_only=True)
-    try:
+def get_supplier_purchase_history(supplier_id: int, db_path=None, *, conn=None) -> list[dict]:
+    with read_snapshot(db_path, conn=conn) as conn:
         return [
             dict(row)
             for row in conn.execute(
@@ -242,8 +242,19 @@ def get_supplier_purchase_history(supplier_id: int, db_path=None) -> list[dict]:
                 (supplier_id,),
             ).fetchall()
         ]
-    finally:
-        conn.close()
+
+
+def party_history_snapshot(kind, party_id, db_path=None):
+    """Tie the history and the current balance to the same original party ID."""
+    with read_snapshot(db_path) as conn:
+        balances = counterparty_rows(conn, kind, include_settled=True, party_id=party_id)
+        if len(balances) != 1 or balances[0]["id"] != party_id or balances[0]["deleted_at"]:
+            raise LookupError("档案已变化，请刷新列表。")
+        if kind == "customer":
+            history = get_customer_actual_performance(party_id, conn=conn)
+        else:
+            history = get_supplier_purchase_history(party_id, conn=conn)
+        return balances[0], history
 
 
 def get_supplier_reference_counts(supplier_id: int, db_path=None) -> dict[str, int]:

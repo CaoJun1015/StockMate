@@ -7,9 +7,8 @@ from datetime import date
 from src.models.connection import connect, read_snapshot
 from src.models.inventory_repository import duplicate_active_shipped_sns, normalize_sn_list
 
-def get_finance_setup_state(db_path=None) -> dict:
-    conn = connect(db_path, read_only=True)
-    try:
+def get_finance_setup_state(db_path=None, *, conn=None) -> dict:
+    with read_snapshot(db_path, conn=conn) as conn:
         settings = conn.execute(
             "SELECT enabled_at,initialized_at FROM finance_settings WHERE id=1"
         ).fetchone()
@@ -44,8 +43,6 @@ def get_finance_setup_state(db_path=None) -> dict:
             "opening_inventory_cents": inventory["cents"],
             "opening_payable_cents": supplier["cents"],
         }
-    finally:
-        conn.close()
 
 
 def list_financial_accounts(
@@ -479,12 +476,9 @@ def counterparty_rows(conn, kind, *, include_settled=False, party_id=None):
     return result
 
 
-def list_counterparty_balances(kind: str, db_path=None, *, include_settled=False, party_id=None):
-    conn = connect(db_path, read_only=True)
-    try:
+def list_counterparty_balances(kind: str, db_path=None, *, include_settled=False, party_id=None, conn=None):
+    with read_snapshot(db_path, conn=conn) as conn:
         return counterparty_rows(conn, kind, include_settled=include_settled, party_id=party_id)
-    finally:
-        conn.close()
 
 
 def get_profit_report(
@@ -549,6 +543,23 @@ def get_profit_report(
         ]
 
 
+def finance_workspace_snapshot(db_path=None, *, dashboard, daily, profit, audit, include_settled):
+    """Read the five finance views at one commit, retaining each view's filters."""
+    with read_snapshot(db_path) as conn:
+        state = get_finance_setup_state(conn=conn)
+        data = {"state": state}
+        if not state["enabled"]:
+            return data
+        data["dashboard"] = get_finance_dashboard(**dashboard, conn=conn)
+        data["accounts"] = list_financial_accounts(include_inactive=True, conn=conn)
+        data["daily"] = list_operating_entries(limit=None, **daily, conn=conn)
+        for kind in ("customer", "supplier"):
+            data[kind] = list_counterparty_balances(kind, include_settled=include_settled, conn=conn)
+        data["profit"] = get_profit_report(**profit, conn=conn)
+        data["audit"] = list_operating_entries(limit=None, **audit, conn=conn)
+        return data
+
+
 def finance_export_snapshot(date_from: str, date_to: str, db_path=None) -> dict:
     """Collect all sheets before formatting the file, even when a receipt arrives mid-read."""
     with read_snapshot(db_path) as conn:
@@ -564,10 +575,9 @@ def finance_export_snapshot(date_from: str, date_to: str, db_path=None) -> dict:
         }
 
 
-def get_customer_actual_performance(customer_id: int, db_path=None) -> dict:
+def get_customer_actual_performance(customer_id: int, db_path=None, *, conn=None) -> dict:
     """All-time actual customer performance from posted ledger events."""
-    conn = connect(db_path, read_only=True)
-    try:
+    with read_snapshot(db_path, conn=conn) as conn:
         setting = conn.execute(
             "SELECT enabled_at FROM finance_settings WHERE id=1"
         ).fetchone()
@@ -602,8 +612,6 @@ def get_customer_actual_performance(customer_id: int, db_path=None) -> dict:
                 (customer_id,),
             ).fetchall()
         ]
-    finally:
-        conn.close()
     for row in history:
         row["actual_profit_cents"] = (
             row["actual_sales_cents"] - row["actual_cost_cents"]
