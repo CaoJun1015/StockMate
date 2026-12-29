@@ -9,7 +9,7 @@ from PyQt6.QtWidgets import (
     QMessageBox, QApplication, QAbstractItemView,
     QCheckBox, QDialog,
 )
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import QSignalBlocker, Qt
 
 from uuid import uuid4
 
@@ -25,7 +25,7 @@ from src.models.queries import (
     list_customers,
     list_inventory_movements,
 )
-from src.utils.money import format_yuan, yuan_to_cents
+from src.utils.money import cents_to_decimal, format_yuan, yuan_to_cents
 from src.services.exceptions import ServiceError
 from src.services.inventory_service import InventoryService
 from src.services.order_service import OrderService
@@ -108,7 +108,7 @@ class QuotePanel(QWidget):
         layout.addLayout(btn_row1)
 
         # 报价操作区
-        group = QGroupBox("报价操作")
+        self.quote_group = group = QGroupBox("报价操作")
         # Leave room for the saved-quote actions even at the minimum window height.
         group.setStyleSheet("""
             QGroupBox { padding: 8px 4px 2px; }
@@ -195,8 +195,16 @@ class QuotePanel(QWidget):
 
         layout.addStretch()
 
+    def _showing_saved(self):
+        if not self._saved_quote or self._unknown_quote:
+            return False
+        signature = self._signature()
+        if signature[1] is None and self._retry_batch and self._retry_batch[0] == self.current_product_id:
+            signature = (*self._retry_batch, *signature[2:])
+        return self._saved_quote[0] == signature
+
     def has_unsaved_quote(self):
-        if self._saved_quote and self._saved_quote[0] == self._signature():
+        if self._showing_saved():
             return False
         return bool(self._unknown_quote or self.quote_price_spin.text() not in ("","0")
                 or self.quote_quantity_spin.value()!=1 or self.quote_remark_edit.text()
@@ -213,6 +221,7 @@ class QuotePanel(QWidget):
                     QMessageBox.StandardButton.No,QMessageBox.StandardButton.No)==QMessageBox.StandardButton.Yes
 
     def reset_form(self):
+        self.quote_group.show()
         self._saved_quote = None
         self._unknown_quote = False
         self.customer_combo.setCurrentIndex(-1)
@@ -234,6 +243,8 @@ class QuotePanel(QWidget):
             self.refresh()
 
     def invalidate_refresh(self):
+        if self._showing_saved():
+            self.quote_group.hide()
         batch = key_at(self.batch_table)
         if batch is not None:
             self._retry_batch = (self.current_product_id, batch)
@@ -286,6 +297,8 @@ class QuotePanel(QWidget):
             raise ValueError("机型与库存批次不一致")
         diagnostics.refresh_details.set({"row_count": len(batches)})
 
+        # Test the original selection before reloading batches and customer labels.
+        reload_saved = self._showing_saved()
         with refreshing_table(self.batch_table, key_column=0):
             self.batch_table.setRowCount(len(batches))
             for i, b in enumerate(batches):
@@ -308,7 +321,9 @@ class QuotePanel(QWidget):
             restore_key(self.batch_table, self._retry_batch[1])
         self._retry_batch = None
         fill_customers(self.customer_combo, customers)
-        self.sync_saved()
+        if reload_saved:
+            self.sync_saved()
+        self.quote_group.show()
         self.product_label.setText(self._product_title)
         self._inventory_failed = False
         self.add_batch_btn.setEnabled(True)
@@ -327,15 +342,47 @@ class QuotePanel(QWidget):
             QMessageBox.warning(self,"报价已变化","请到报价记录核对原单后再办理出库。")
             return
         self.window().record_tab.ship_by_id(number)
-        self.sync_saved()
+        if self._showing_saved():
+            self.sync_saved()
         self._update_quote_actions()
 
     def sync_saved(self):
-        if self._saved_quote:
-            number = self._saved_quote[1]
-            quote = get_quote_detail(number,self.order_service.db_path)
-            if not quote or quote["status"] not in ("待确认","已报价"):
-                self._shipped_quotes.add(number)
+        """Reload a saved quote by ID, without touching edits for a new quote."""
+        if not self._saved_quote:
+            return
+        number = self._saved_quote[1]
+        quote = get_quote_detail(number, self.order_service.db_path)
+        if (not quote or quote["status"] == "已取消"
+                or quote["batch_id"] != key_at(self.batch_table)
+                or not 0 < quote["quote_quantity"] <= self.quote_quantity_spin.maximum()):
+            self.reset_form()
+            return
+
+        customer = quote["customer_id"]
+        index = self.customer_combo.findData(customer) if customer is not None else -1
+        if customer is not None and index < 0:
+            self.reset_form()
+            return
+        if quote["status"] not in ("待确认", "已报价"):
+            self._shipped_quotes.add(number)
+
+        # Keep the fields and the repeat-copy payload on the same saved version.
+        price = cents_to_decimal(quote["quote_price_cents"])
+        quantity = quote["quote_quantity"]
+        with QSignalBlocker(self.customer_combo):
+            self.customer_combo.setCurrentIndex(index)
+            if index < 0:
+                self.customer_combo.clearEditText()
+        self.quote_price_spin.setValue(price)
+        self.quote_quantity_spin.setValue(quantity)
+        self.quote_remark_edit.setText(quote["remark"] or "")
+        self.tax_combo.set_rate(quote["tax_rate"])
+        self.purchase_tax_check.setChecked(bool(quote["purchase_tax_inclusive"]))
+        self.quote_tax_check.setChecked(bool(quote["quote_tax_inclusive"]))
+        self._saved_customer_id = customer
+        self._saved_quote = (self._signature(), number, dict(self.product_specs),
+                             price, quantity, quote["customer_name"] or "")
+        self.quote_result.setText(f"报价 #{number} 已保存，可重复复制。")
 
     def _show_saved_quote(self):
         if not self._saved_quote:

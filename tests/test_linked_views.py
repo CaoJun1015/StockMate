@@ -256,6 +256,59 @@ class LinkedViews(_Base):
             self.click(table, batch_ids[0])
         self.assertEqual(before, export_backup_data(self.db))
 
+    def saved_quote(self):
+        self.click(self.w.product_tab.product_table, self.product)
+        panel = self.w.quote_panel
+        self.click(panel.batch_table, self.batches[0])
+        panel.customer_combo.setCurrentIndex(panel.customer_combo.findData(self.customer))
+        panel.quote_price_spin.setText("3899.99")
+        panel.save_btn.click()
+        self.assertFalse(panel.has_unsaved_quote())
+        return panel, panel._saved_quote[1]
+
+    def test_edited_price_and_same_name_customer_refresh_and_recopy_without_resaving(self):
+        panel, number = self.saved_quote()
+        self.w.tabs.setCurrentIndex(3)
+        self.order.update_quote(number, batch_id=self.batches[0], customer_id=self.other,
+            quote_price_cents=369950, quote_quantity=1, quote_date=self.day, remark="价格已调整",
+            tax_rate=0.08, quote_tax_inclusive=True)
+        before = export_backup_data(self.db)
+        self.w.tabs.setCurrentIndex(0)
+        for _ in range(2):
+            self.assertEqual(panel.quote_price_spin.amount_display_text(), "¥3,700")
+            self.assertEqual(panel.quote_price_spin.value() * 100, 369950)
+            self.assertEqual(panel.customer_combo.currentData(), self.other)
+            self.assertEqual(panel.quote_remark_edit.text(), "价格已调整")
+            self.assertTrue(panel.quote_tax_check.isChecked())
+            self.assertFalse(panel.has_unsaved_quote())
+            panel.refresh_batch_btn.click()
+        panel.quote_copy_btn.click()
+        self.assertIn("报价: ¥3,700", QApplication.clipboard().text().splitlines())
+        self.assertEqual(before, export_backup_data(self.db))
+
+    def test_saved_price_failure_retry_and_draft_protection(self):
+        panel, number = self.saved_quote()
+        self.order.update_quote(number, batch_id=self.batches[0], customer_id=self.customer,
+                                quote_price_cents=369949, quote_quantity=1, quote_date=self.day)
+        with patch("src.ui.quote_panel.get_quote_detail", side_effect=OSError):
+            panel.refresh_batch_btn.click()
+            self.assertTrue(panel.quote_group.isHidden())
+            self.assertFalse(panel.quote_copy_btn.isEnabled())
+        panel.refresh_batch_btn.click()
+        self.assertTrue(panel.quote_group.isVisible())
+        self.assertEqual(panel.quote_price_spin.value() * 100, 369949)
+        panel.quote_price_spin.setText("3699.48")
+        self.assertTrue(panel.has_unsaved_quote())
+        panel.refresh_batch_btn.click()
+        self.assertEqual(panel.quote_price_spin.text(), "3699.48")
+        self.assertTrue(panel.has_unsaved_quote())
+        panel.quote_price_spin.setText("3699.49")
+        self.order.delete_quote(number, "删除未确认报价")
+        panel.refresh_batch_btn.click()
+        self.assertIsNone(panel._saved_quote)
+        self.assertEqual(panel.quote_price_spin.value(), 0)
+        self.assertTrue(panel.ship_btn.isHidden())
+
     def test_product_switch_draft_and_batch_refresh(self):
         t, panel = self.w.product_tab, self.w.quote_panel
         table = t.product_table
