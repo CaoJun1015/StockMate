@@ -4,6 +4,7 @@ import re
 from datetime import datetime
 
 from src.ui.document_submission import guarded_action
+from src.ui.diagnostic_dialog import refreshed
 from src.ui.controls import DraftDialog
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QFormLayout,
@@ -327,6 +328,17 @@ class SNLifecycleDialog(QDialog):
         show_detail(self, "报价", quote_id, self.db_path)
 
     def _query(self):
+        self.event_table.setRowCount(0)
+        self.status_label.clear()
+        try:
+            self._load_lifecycle()
+        except Exception as exc:
+            from src import diagnostics
+            diagnostics.handled(exc, "REFRESH_FAILED")
+            self.event_table.setRowCount(0)
+            self.status_label.setText("SN 读取失败，请重新查询。")
+
+    def _load_lifecycle(self):
         lifecycle = get_sn_lifecycle(self.sn_edit.text(), self.db_path)
         if len(lifecycle["choices"]) > 1:
             from PyQt6.QtWidgets import QInputDialog
@@ -334,7 +346,6 @@ class SNLifecycleDialog(QDialog):
             name, ok = QInputDialog.getItem(self,"选择机型","该 SN 对应多个机型",list(options),0,False)
             if ok:
                 lifecycle = get_sn_lifecycle(self.sn_edit.text(), self.db_path, product_id=options[name])
-        self.event_table.setRowCount(0)
         evidence = "；".join(lifecycle["evidence"]) or "无冲突证据"
         self.status_label.setText(
             f"SN {lifecycle['sn'] or '—'}｜当前可确认状态：{lifecycle['status']}｜证据：{evidence}"
@@ -1121,6 +1132,9 @@ class OperationLogDialog(QDialog):
 
         btn_row = QHBoxLayout()
         btn_row.addStretch()
+        self.read_error = QLabel("操作记录读取失败，请点击刷新重试。")
+        self.read_error.hide()
+        btn_row.addWidget(self.read_error)
         refresh_btn = QPushButton("刷新")
         refresh_btn.setObjectName("ghostBtn")
         refresh_btn.clicked.connect(self.load_logs)
@@ -1133,7 +1147,14 @@ class OperationLogDialog(QDialog):
 
         self.load_logs()
 
+    def invalidate_refresh(self):
+        self.table.setRowCount(0)
+        self.read_error.show()
+
+    @refreshed
     def load_logs(self):
+        self.read_error.hide()
+        self.table.setRowCount(0)
         logs = get_operation_logs(limit=50)
         with refreshing_table(self.table):
             self.table.setRowCount(len(logs))

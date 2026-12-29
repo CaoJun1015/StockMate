@@ -33,6 +33,7 @@ from src.services.return_service import ReturnService
 from src.ui.finance_dialogs import BatchDialog, ReturnDialog
 from src.ui.inputs import MoneyEdit, TaxRateCombo, guard_inputs, selected_customer, fill_customers, parse_tax_rate
 from src.ui.utils import NumericTableWidgetItem, refreshing_table
+from src.ui.tables import bind_current_row, key_at, restore_key
 
 
 QUOTE_SIGNATURE = "济南众诺伟业 18953180609"
@@ -44,6 +45,8 @@ class QuotePanel(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.current_product_id = None
+        self._inventory_failed = False
+        self._retry_batch = None
         self.inventory_service = InventoryService()
         self.order_service = OrderService()
         self.return_service = ReturnService()
@@ -55,8 +58,9 @@ class QuotePanel(QWidget):
         for signal in (self.quote_price_spin.textChanged, self.quote_quantity_spin.valueChanged,
                        self.customer_combo.currentTextChanged, self.quote_remark_edit.textChanged,
                        self.tax_combo.currentTextChanged, self.purchase_tax_check.toggled,
-                       self.quote_tax_check.toggled, self.batch_table.itemSelectionChanged):
+                       self.quote_tax_check.toggled):
             signal.connect(self._update_quote_actions)
+        bind_current_row(self.batch_table, self._update_quote_actions)
 
     def setup_ui(self):
         layout = QVBoxLayout(self)
@@ -91,7 +95,7 @@ class QuotePanel(QWidget):
         self.return_batch_btn.clicked.connect(self.on_return_batch)
         self.refresh_batch_btn = QPushButton("刷新")
         self.refresh_batch_btn.setObjectName("ghostBtn")
-        self.refresh_batch_btn.clicked.connect(self.refresh)
+        self.refresh_batch_btn.clicked.connect(self.refresh_inventory)
         self.movement_btn = QPushButton("库存流水")
         self.movement_btn.setObjectName("ghostBtn")
         self.movement_btn.clicked.connect(self.on_view_movements)
@@ -215,14 +219,39 @@ class QuotePanel(QWidget):
         self.quote_result.clear()
         self._update_quote_actions()
 
+    def refresh_inventory(self):
+        products = getattr(self.window(), "product_tab", None)
+        if products is not None:
+            products.refresh_product_list()
+        else:
+            self.refresh()
+
+    def invalidate_refresh(self):
+        batch = key_at(self.batch_table)
+        if batch is not None:
+            self._retry_batch = (self.current_product_id, batch)
+        self.batch_table.setRowCount(0)
+        self.refresh_pending = True
+        self.product_label.setText("库存读取失败，请点击刷新。")
+        self._inventory_failed = True
+        self.add_batch_btn.setEnabled(False)
+        self._update_quote_actions()
+
     def clear_product(self):
+        if self.current_product_id is not None:
+            self.reset_form()
+        self._retry_batch = None
+        self.refresh_pending = False
+        self._inventory_failed = False
+        self.add_batch_btn.setEnabled(True)
         self.current_product_id = None
         self.product_label.setText("未选择机型")
         self.batch_table.setRowCount(0)
         self._update_quote_actions()
 
-    def load_product(self, product_id, series, cpu, ram, storage, gpu, screen, note):
+    def load_product(self, product_id, series, cpu, ram, storage, gpu, screen, note, *, detail=None):
         if product_id != self.current_product_id:
+            self._retry_batch = None
             self.batch_table.setCurrentCell(-1, -1)
         self.current_product_id = product_id
         self.product_specs = {
@@ -234,19 +263,22 @@ class QuotePanel(QWidget):
         if ram: parts.append(ram)
         if storage: parts.append(storage)
         if gpu: parts.append(gpu)
-        self.product_label.setText("  ".join(parts))
-        self.refresh()
+        self._product_title = "  ".join(parts)
+        self.refresh(detail=detail)
 
     @refreshed
-    def refresh(self):
+    def refresh(self, *, detail=None):
         if not self.current_product_id:
             diagnostics.refresh_details.set({"error_code": "NO_SELECTION"})
             return
         
-        batches = list_batches(self.current_product_id)
+        if detail is None:
+            detail = list_batches(self.current_product_id), list_customers()
+        batches, customers = detail
+        if any(b["product_id"] != self.current_product_id for b in batches):
+            raise ValueError("机型与库存批次不一致")
         diagnostics.refresh_details.set({"row_count": len(batches)})
-        
-        
+
         with refreshing_table(self.batch_table, key_column=0):
             self.batch_table.setRowCount(len(batches))
             for i, b in enumerate(batches):
@@ -268,8 +300,14 @@ class QuotePanel(QWidget):
                 self.batch_table.setColumnWidth(6, 220)
                 self._sized = True
 
-        fill_customers(self.customer_combo, list_customers())
+        if self._retry_batch and self._retry_batch[0] == self.current_product_id:
+            restore_key(self.batch_table, self._retry_batch[1])
+        self._retry_batch = None
+        fill_customers(self.customer_combo, customers)
         self.sync_saved()
+        self.product_label.setText(self._product_title)
+        self._inventory_failed = False
+        self.add_batch_btn.setEnabled(True)
         self._update_quote_actions()
 
     @tracked("shipment",query=False)
@@ -333,10 +371,11 @@ class QuotePanel(QWidget):
         self.quote_copy_btn.setText("再次复制" if reuse else "报价并复制文本")
         self.view_quote_btn.setVisible(bool(reuse))
         self.save_btn.setVisible(not reuse)
-        self.save_btn.setEnabled(not self._saving_quote and not self._unknown_quote)
+        ready = not (self._inventory_failed or self._saving_quote or self._unknown_quote)
+        self.save_btn.setEnabled(ready)
         self.ship_btn.setVisible(bool(reuse and not self._saving_quote and self._saved_quote[1] not in self._shipped_quotes))
         self.new_like_btn.setVisible(bool(reuse or self._unknown_quote))
-        self.quote_copy_btn.setEnabled(not self._saving_quote and not self._unknown_quote)
+        self.quote_copy_btn.setEnabled(ready)
         if not reuse and not self._unknown_quote:
             self.quote_result.clear()
 
@@ -348,6 +387,9 @@ class QuotePanel(QWidget):
     @tracked("receipt", query=False)
     @guarded_action
     def on_add_batch(self):
+        if self._inventory_failed:
+            self.refresh_batch_btn.setFocus()
+            return
         if not self.current_product_id:
             diagnostics.rejection("NO_SELECTION")
             QMessageBox.warning(self, "提示", "请先选择机型")
@@ -464,7 +506,7 @@ class QuotePanel(QWidget):
             except ServiceError as exc:
                 QMessageBox.warning(self, "删除失败", str(exc))
                 return
-            self.refresh()
+            self.refresh_inventory()
 
     def on_view_movements(self):
         row = self.batch_table.currentRow()

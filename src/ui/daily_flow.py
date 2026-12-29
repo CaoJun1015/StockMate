@@ -3,7 +3,7 @@ from io import BytesIO
 from dataclasses import replace
 from pathlib import Path
 
-from PyQt6.QtCore import QDate, QSignalBlocker, Qt
+from PyQt6.QtCore import QDate, QSignalBlocker, Qt, QTimer
 from PyQt6.QtWidgets import (
     QComboBox, QDateEdit, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QMessageBox, QPushButton,
     QLineEdit, QTextEdit, QVBoxLayout,
@@ -202,7 +202,12 @@ class DailyFlow(QDialog):
         self.summary.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.summary.setMaximumHeight(200)
         self.summary.setToolTip("点击分类可筛选该类型的全部凭证")
-        self.summary.cellClicked.connect(self.pick_kind)
+        # Filtering rebuilds the summary itself. Let Qt finish moving the
+        # selection before replacing its cells, including on keyboard navigation.
+        self._pick_timer = QTimer(self)
+        self._pick_timer.setSingleShot(True)
+        self._pick_timer.timeout.connect(self.pick_kind)
+        self.summary.itemSelectionChanged.connect(self._pick_timer.start)
         root.addWidget(self.summary)
         self.table = _table(COLUMNS)
         Browse(self.table, "daily-read" if readonly else "daily", self.open_row, sort=self.sort_rows,
@@ -280,6 +285,9 @@ class DailyFlow(QDialog):
                 self.position.setText("原凭证已不在当前页，请核对筛选条件。")
 
     def reload(self):
+        self._pick_timer.stop()
+        self.previous.setEnabled(False)
+        self.next.setEnabled(False)
         self.all_rows = self.report = None
         self.export.setEnabled(False)
         self.metrics.clear()
@@ -312,11 +320,16 @@ class DailyFlow(QDialog):
         self.kind.setCurrentIndex(0)
         self.party.setCurrentIndex(0)
 
-    def pick_kind(self, index, column):
-        if self.report:
-            self.kind.setCurrentIndex(self.kind.findData(next((k for k in self.report.breakdown if event_label(k) == self.summary.item(index,0).text()), "")))
+    def pick_kind(self):
+        selected = self.summary.selectedItems()
+        if self.report and selected:
+            cell = self.summary.item(selected[0].row(), 0)
+            index = self.kind.findData(cell.data(Qt.ItemDataRole.UserRole))
+            if index >= 0:
+                self.kind.setCurrentIndex(index)
 
     def apply_filter(self):
+        self._pick_timer.stop()
         if self.all_rows is None:
             return
         self.report = r = self.all_rows.filter(self.kind.currentData(), self.party.currentData())
@@ -339,9 +352,18 @@ class DailyFlow(QDialog):
         self.summary.setVisible(r.can_summarize)
         if r.can_summarize:
             self.metrics.setText(f"共 {len(r.records)} 张　" + "　　".join(f"{k} {money(v)}" for k, v in r.totals.items()))
-            _fill(self.summary, _summary_rows(r))
-            self.summary.browse.prepare()
+            with QSignalBlocker(self.summary):
+                _fill(self.summary, _summary_rows(r))
+                for index, kind in enumerate(r.breakdown):
+                    self.summary.item(index, 0).setData(Qt.ItemDataRole.UserRole, kind)
+                self.summary.browse.prepare()
+                if r.kind and self.summary.rowCount():
+                    self.summary.selectRow(0)
             self.export.setEnabled(bool(r.records))
+        else:
+            self.metrics.clear()
+            self.summary.setRowCount(0)
+            self.export.setEnabled(False)
         self.goto(0)
 
     def goto(self, page):

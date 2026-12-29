@@ -13,6 +13,7 @@ from src.services.historical_repair_service import HistoricalRepairService, LABE
 from src.services.reconciliation_service import ReconciliationService
 from src.ui.background_tasks import wait_for_database
 from src.ui.data_center import _fill, _label, _table
+from src.ui.tables import bind_current_row
 
 
 def check_workspace(parent, path, *, repair_service=None):
@@ -59,7 +60,7 @@ class RepairCenter(QDialog):
         self.tabs.addTab(page, "检查结果与修复依据")
         self.changes = _table(["对象", "当前记录", "修复后"])
         self.changes.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.changes.currentCellChanged.connect(self._selected)
+        bind_current_row(self.changes, self._selected)
         preview.addWidget(self.changes, 2)
         self.details = QPlainTextEdit()
         self.details.setReadOnly(True)
@@ -108,11 +109,14 @@ class RepairCenter(QDialog):
             self.details.setPlainText(
                 f"{change.summary()}\n依据：{change.evidence}\n\n"
                 "只重算列表中的显示数据，原始交易、出入库流水和凭证不变。修复按整份清单一起提交。")
+        elif self.plan.repairable:
+            self.details.clear()
 
     def _tab_changed(self, index):
         self.submit.setVisible(index == 0)
         if index == 1:
             try:
+                self.history.setRowCount(0)
                 rows = repair_history(self.service.db_path)
                 _fill(self.history, [(stamp, f"{LABELS.get(kind, kind)} #{number}",
                                       _prior_values(kind, before), _prior_values(kind, after), reason)

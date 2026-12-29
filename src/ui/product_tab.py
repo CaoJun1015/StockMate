@@ -4,14 +4,14 @@ from PyQt6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QPushButton,
     QMessageBox, QAbstractItemView,
 )
-from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtCore import QSignalBlocker, QTimer
 
 from src.ui.diagnostic_dialog import refreshed
-from src.models.queries import list_products
+from src.models.queries import product_list_snapshot
 from src.services.exceptions import ServiceError
 from src.services.product_service import ProductService
 from src.ui.dialogs import ProductEditDialog
-from src.ui.tables import show_created
+from src.ui.tables import bind_current_row, key_at, restore_key, show_created
 from src.ui.utils import NumericTableWidgetItem, refreshing_table
 
 
@@ -32,7 +32,7 @@ class ProductTab(QWidget):
         self._search_timer = QTimer(self)
         self._search_timer.setSingleShot(True)
         self._search_timer.setInterval(100)
-        self._search_timer.timeout.connect(lambda: self.refresh_product_list(search_only=True))
+        self._search_timer.timeout.connect(self.refresh_product_list)
     
     def _build_ui(self):
         """构建产品管理 Tab 的 UI"""
@@ -68,23 +68,32 @@ class ProductTab(QWidget):
         self.product_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.product_table.horizontalHeader().setStretchLastSection(True)
         self.product_table.setColumnHidden(0, True)
-        self.product_table.itemSelectionChanged.connect(self.on_product_selected)
+        bind_current_row(self.product_table, self.on_product_selected)
         layout.addWidget(self.product_table)
 
+    def invalidate_refresh(self):
+        # Preserve the draft and its IDs, never carry old quantities into a new selection.
+        with QSignalBlocker(self.product_table):
+            self.product_table.setRowCount(0)
+        self.main.quote_panel.invalidate_refresh()
+        self.main.status_label.setText("机型和批次读取失败，请点击刷新。")
+
     @refreshed
-    def refresh_product_list(self, keyword=None, *, search_only=False):
+    def refresh_product_list(self, keyword=None):
         self._search_timer.stop()
         if keyword is None:
             keyword = self.main.search_edit.text().strip()
-        products = list_products(keyword)
         panel = self.main.quote_panel
-        if panel.current_product_id is not None and all(p["id"] != panel.current_product_id for p in products):
+        selected = panel.current_product_id
+        products, detail = product_list_snapshot(keyword, selected, self.product_service.db_path)
+        if selected is not None and detail is None:
             if not panel.allow_discard():
-                from PyQt6.QtCore import QSignalBlocker
+                keyword = getattr(self, "last_keyword", "")
                 with QSignalBlocker(self.main.search_edit):
-                    self.main.search_edit.setText(getattr(self,"last_keyword",""))
-                return
-            panel.reset_form()
+                    self.main.search_edit.setText(keyword)
+                products, detail = product_list_snapshot(keyword, selected, self.product_service.db_path)
+                if detail is None:
+                    raise LookupError("原机型已不可用，已保留报价输入")
         self.last_keyword = keyword
 
         with refreshing_table(self.product_table, key_column=0):
@@ -105,25 +114,30 @@ class ProductTab(QWidget):
                 self.product_table.resizeColumnsToContents()
                 self.product_table.setColumnWidth(1, 180)
         self.main.status_label.setText(f"共 {len(products)} 条机型")
-        if self.product_table.currentRow() >= 0:
-            if not search_only or getattr(self.main.quote_panel, "refresh_pending", False):
-                self.on_product_selected()
-        elif self.main.quote_panel.current_product_id is not None:
-            self.main.quote_panel.clear_product()
+        if selected is not None and detail is not None:
+            if key_at(self.product_table) != str(selected):
+                with QSignalBlocker(self.product_table):
+                    restore_key(self.product_table, str(selected), 1)
+            self.on_product_selected(detail=detail)
+        elif selected is not None or getattr(panel, "refresh_pending", False):
+            panel.clear_product()
 
     def on_search(self, text):
         self._search_timer.start()
 
-    def on_product_selected(self):
+    def on_product_selected(self, *, detail=None):
         row = self.product_table.currentRow()
+        panel = self.main.quote_panel
         if row < 0:
+            if panel.current_product_id is not None and panel.has_unsaved_quote():
+                with QSignalBlocker(self.product_table):
+                    restore_key(self.product_table, str(panel.current_product_id), 1)
+            else:
+                panel.clear_product()
             return
         pid = int(self.product_table.item(row, 0).text())
-        panel = self.main.quote_panel
         if panel.current_product_id is not None and panel.current_product_id != pid:
             if not panel.allow_discard():
-                from PyQt6.QtCore import QSignalBlocker
-                from src.ui.tables import restore_key
                 with QSignalBlocker(self.product_table):
                     restore_key(self.product_table,str(panel.current_product_id),1)
                 return
@@ -136,7 +150,7 @@ class ProductTab(QWidget):
         screen = self.product_table.item(row, 6).text()
         note_item = self.product_table.item(row, 7)
         note = note_item.text() if note_item else ""
-        self.main.quote_panel.load_product(pid, series, cpu, ram, storage, gpu, screen, note)
+        panel.load_product(pid, series, cpu, ram, storage, gpu, screen, note, detail=detail)
 
     def on_add_product(self):
         dlg = ProductEditDialog(self)
@@ -151,7 +165,7 @@ class ProductTab(QWidget):
                 QMessageBox.warning(self, "新增失败", str(exc))
                 return
             show_created(self, "机型", product_id, self.product_table, self.main.search_edit,
-                         lambda: self.refresh_product_list(search_only=True),
+                         self.refresh_product_list,
                          keep_selection=self.main.quote_panel.has_unsaved_quote())
 
     def on_edit_product(self):

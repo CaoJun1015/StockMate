@@ -4,11 +4,10 @@ from PyQt6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QPushButton, QLabel,
     QLineEdit, QGroupBox, QMessageBox, QAbstractItemView,
 )
-from PyQt6.QtCore import QTimer, Qt
+from PyQt6.QtCore import QTimer
 
 from src.models.queries import (
     get_supplier,
-    get_supplier_purchase_history,
     get_supplier_reference_counts,
     list_suppliers,
 )
@@ -18,7 +17,8 @@ from src.ui.dialogs import CustomerDialog
 from src.ui.party_restore import restore_party_dialog
 from src.ui.tables import show_created
 from src.ui.utils import refreshing_table
-from src.utils.money import format_yuan
+from src.ui.diagnostic_dialog import refreshed
+from src.ui.party_history import PartyHistory
 
 
 class SupplierTab(QWidget):
@@ -53,6 +53,10 @@ class SupplierTab(QWidget):
         restore = QPushButton("恢复原档案…")
         restore.clicked.connect(lambda: restore_party_dialog(self, self.supplier_service))
         btn_row.addWidget(restore)
+        self.refresh_button = QPushButton("刷新")
+        self.refresh_button.setObjectName("ghostBtn")
+        self.refresh_button.clicked.connect(self.refresh_supplier_list)
+        btn_row.addWidget(self.refresh_button)
         btn_row.addStretch()
 
         self.supplier_search = QLineEdit()
@@ -70,7 +74,6 @@ class SupplierTab(QWidget):
         self.supplier_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.supplier_table.setColumnHidden(0, True)
         self.supplier_table.horizontalHeader().setStretchLastSection(True)
-        self.supplier_table.cellClicked.connect(self.on_supplier_cell_clicked)
         layout.addWidget(self.supplier_table)
 
         history_group = QGroupBox("采购历史")
@@ -90,48 +93,18 @@ class SupplierTab(QWidget):
         history_layout.addWidget(self.supplier_history_table)
 
         layout.addWidget(history_group)
+        self.history = PartyHistory("supplier", self.supplier_table, self.supplier_stats_label,
+                                    self.supplier_history_table, self.supplier_service.db_path)
 
-    def on_supplier_cell_clicked(self, row, col):
-        if row < 0:
-            self.supplier_stats_label.setText("请选择上游查看采购历史")
-            self.supplier_history_table.setRowCount(0)
-            return
+    def invalidate_refresh(self):
+        self.supplier_table.setRowCount(0)
+        self.history.clear("上游列表读取失败，请点击刷新重试。")
 
-        sid = int(self.supplier_table.item(row, 0).text())
-        supplier_name = self.supplier_table.item(row, 1).text()
-
-        from src.models.finance_queries import list_counterparty_balances
-        from src.ui.utils import party_summary
-        balance = list_counterparty_balances("supplier", party_id=sid, include_settled=True)
-        self.supplier_stats_label.setWordWrap(True)
-        rows = get_supplier_purchase_history(sid)
-
-        total_amount = 0
-        with refreshing_table(self.supplier_history_table, 0):
-            self.supplier_history_table.setRowCount(len(rows))
-            for i, r in enumerate(rows):
-                price = r.get("purchase_price_cents", 0) or 0
-                quantity = r.get("quantity", 0) or 0
-                total_amount += price * quantity
-                self.supplier_history_table.setItem(i, 0, QTableWidgetItem(r.get("date") or ""))
-                self.supplier_history_table.item(i,0).setData(Qt.ItemDataRole.UserRole, rows[i]["id"])
-                self.supplier_history_table.setItem(i, 1, QTableWidgetItem(r.get("series") or ""))
-                self.supplier_history_table.setItem(i, 2, QTableWidgetItem(r.get("cpu") or ""))
-                self.supplier_history_table.setItem(i, 3, QTableWidgetItem(str(quantity)))
-                self.supplier_history_table.setItem(i, 4, QTableWidgetItem(format_yuan(price)))
-                self.supplier_history_table.setItem(i, 5, QTableWidgetItem(format_yuan(price * quantity)))
-                self.supplier_history_table.setItem(i, 6, QTableWidgetItem(r.get("remark") or ""))
-            if not hasattr(self.supplier_history_table, "browse"):
-                self.supplier_history_table.resizeColumnsToContents()
-
-        self.supplier_stats_label.setText(
-            f"上游: {supplier_name} | 总批次数: {len(rows)} | "
-            f"总金额: {format_yuan(total_amount)}\n" + party_summary(balance[0] if balance else None, False)
-        )
-
+    @refreshed
     def refresh_supplier_list(self):
+        self._search_timer.stop()
         keyword = self.supplier_search.text().strip()
-        suppliers = list_suppliers(keyword)
+        suppliers = list_suppliers(keyword, self.supplier_service.db_path)
         with refreshing_table(self.supplier_table, key_column=0):
             self.supplier_table.setRowCount(len(suppliers))
             for i, s in enumerate(suppliers):
@@ -144,7 +117,7 @@ class SupplierTab(QWidget):
             if not hasattr(self.supplier_table, "browse"):
                 self.supplier_table.resizeColumnsToContents()
 
-        self.on_supplier_cell_clicked(self.supplier_table.currentRow(), 0)
+        self.history.refresh()
 
     def on_add_supplier(self):
         dlg = CustomerDialog(self)
@@ -160,7 +133,7 @@ class SupplierTab(QWidget):
                 QMessageBox.warning(self, "新增失败", str(exc))
                 return
             show_created(self, "上游", supplier_id, self.supplier_table, self.supplier_search,
-                         self.refresh_supplier_list, detail=self.on_supplier_cell_clicked)
+                         self.refresh_supplier_list)
 
     def on_edit_supplier_from_table(self):
         row = self.supplier_table.currentRow()

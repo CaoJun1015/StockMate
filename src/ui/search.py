@@ -7,7 +7,7 @@ from src.models.search_queries import Hit, read_detail, lifecycle, HISTORY
 from src.services.search_service import search, result_page
 from src.ui.background_tasks import start_background_task
 from src.ui.data_center import _table, _fill
-from src.ui.tables import Browse, position, restore_position, key_at
+from src.ui.tables import Browse, bind_current_row, position, restore_position, key_at
 from src.ui.utils import party_summary
 from src.utils.money import format_yuan
 
@@ -148,7 +148,7 @@ class SearchWindow(QDialog):
         self.edit.installEventFilter(self)
         self.results.installEventFilter(self)
         self.edit.returnPressed.connect(self.enter)
-        self.results.itemSelectionChanged.connect(self.select)
+        bind_current_row(self.results, self.select)
         Browse(self.links, "history-links" if readonly else "business-links", self.follow)
         Browse(self.results, "history-search" if readonly else "global-search", self.select,
                self.context_actions, sort=self.sort_results, find=self.edit.setFocus)
@@ -237,6 +237,8 @@ class SearchWindow(QDialog):
             if generation != self.serial:
                 return
             if failed:
+                self.items = []
+                self.render()
                 self.feedback.setText("查询失败，请刷新后重试。")
                 return
             self.items = rows
@@ -262,24 +264,25 @@ class SearchWindow(QDialog):
         self.more.setVisible(len(shown)<len(self.items))
         self.feedback.setText("　".join(f"{k} {v}" for k,v in counts.items()) or
                               ("没有匹配记录" if self.edit.text() else ""))
-        if shown:
-            if not restore_position(self.results,state):
-                if state[0] is None:
-                    self.results.setCurrentCell(0,0)
-                else:
-                    self.stack.clear()
-                    self.clear_detail()
-                    self.feedback.setText("原记录已不在当前列表，请核对筛选条件。")
-        else:
-            self.clear_detail()
+        with QSignalBlocker(self.results):
+            if shown and state[0] is None:
+                self.results.setCurrentCell(0, 0)
+            elif not restore_position(self.results, state) and state[0] is not None:
+                self.feedback.setText("原记录已不在当前列表，请核对筛选条件。")
+        # Re-read details even if the selected ID and row index have not changed.
+        self.select()
 
     def select(self):
         hit = self.results.hits.get(key_at(self.results))
+        self.stack.clear()
         if hit:
-            self.stack.clear()
             self.display(hit)
+        else:
+            self.clear_detail()
 
     def refresh_detail(self):
+        if not self.current:
+            return
         old = position(self.links)
         query = self.links.browse.search
         period = self.links.browse.date_filter
@@ -396,6 +399,9 @@ class SearchWindow(QDialog):
                     button.clicked.connect(lambda _, name=label: self.run(name))
                     self.buttons.addWidget(button)
         except Exception as exc:
+            self.clear_detail()
+            self.current = hit
+            self.title.setText(f"{hit.kind} #{hit.number}")
             self.text.setPlainText(f"无法读取详情，请刷新。错误编号 {str(diagnostics.handled(exc))[:8]}")
 
 

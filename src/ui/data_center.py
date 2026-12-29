@@ -19,6 +19,7 @@ from src.services.data_safety import (
 )
 from src.ui.background_tasks import has_background_tasks, start_background_task
 from src.ui.diagnostic_dialog import export_dialog
+from src.ui.tables import bind_current_row
 from src.ui.display_labels import event_label
 from src.version import APP_VERSION
 
@@ -311,7 +312,7 @@ class DataCenter(QDialog):
         layout.addWidget(_label("先选择文件检查完整性，再进行恢复预检。修复前的备份可能仍有业务差异。"))
         self.history = _table(["时间", "类型", "业务日期", "报价", "收付款", "验证结果", "文件路径"])
         layout.addWidget(self.history)
-        self.history.currentCellChanged.connect(self._selection)
+        bind_current_row(self.history, self._selection)
         self.watcher = QFileSystemWatcher(self)
         self.watcher.fileChanged.connect(self._invalidate)
         self.watcher.directoryChanged.connect(self._invalidate)
@@ -350,6 +351,8 @@ class DataCenter(QDialog):
         if 0 <= index < len(self.records):
             item = self.records[index].overview
             self.note.setText(str(item.path) + ("\n" + item.error if item.error else ""))
+        else:
+            self.note.setText("请选择一份备份。")
 
     def _selected(self):
         index = self.history.currentRow()

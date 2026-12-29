@@ -10,18 +10,15 @@ from src.models.queries import (
     get_customer_reference_counts,
     list_customers,
 )
-from PyQt6.QtCore import QTimer, Qt
-from src.models.finance_queries import (
-    get_customer_actual_performance,
-    list_counterparty_balances,
-)
+from PyQt6.QtCore import QTimer
 from src.services.exceptions import ServiceError
 from src.services.party_service import CustomerService
 from src.ui.dialogs import CustomerDialog
 from src.ui.party_restore import restore_party_dialog
 from src.ui.tables import show_created
 from src.ui.utils import refreshing_table
-from src.utils.money import format_yuan
+from src.ui.diagnostic_dialog import refreshed
+from src.ui.party_history import PartyHistory
 
 
 class CustomerTab(QWidget):
@@ -56,6 +53,10 @@ class CustomerTab(QWidget):
         restore = QPushButton("恢复原档案…")
         restore.clicked.connect(lambda: restore_party_dialog(self, self.customer_service))
         btn_row.addWidget(restore)
+        self.refresh_button = QPushButton("刷新")
+        self.refresh_button.setObjectName("ghostBtn")
+        self.refresh_button.clicked.connect(self.refresh_customer_list)
+        btn_row.addWidget(self.refresh_button)
         btn_row.addStretch()
 
         self.customer_search = QLineEdit()
@@ -73,7 +74,6 @@ class CustomerTab(QWidget):
         self.customer_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.customer_table.setColumnHidden(0, True)
         self.customer_table.horizontalHeader().setStretchLastSection(True)
-        self.customer_table.cellClicked.connect(self.on_customer_cell_clicked)
         layout.addWidget(self.customer_table)
 
         history_group = QGroupBox("实际成交历史")
@@ -94,10 +94,18 @@ class CustomerTab(QWidget):
         history_layout.addWidget(self.customer_history_table)
 
         layout.addWidget(history_group)
+        self.history = PartyHistory("customer", self.customer_table, self.customer_stats_label,
+                                    self.customer_history_table, self.customer_service.db_path)
+
+    def invalidate_refresh(self):
+        self.customer_table.setRowCount(0)
+        self.history.clear("客户列表读取失败，请点击刷新重试。")
     
+    @refreshed
     def refresh_customer_list(self):
+        self._search_timer.stop()
         keyword = self.customer_search.text().strip()
-        customers = list_customers(keyword)
+        customers = list_customers(keyword, self.customer_service.db_path)
         with refreshing_table(self.customer_table, key_column=0):
             self.customer_table.setRowCount(len(customers))
             for i, c in enumerate(customers):
@@ -110,7 +118,7 @@ class CustomerTab(QWidget):
             if not hasattr(self.customer_table, "browse"):
                 self.customer_table.resizeColumnsToContents()
 
-        self.on_customer_cell_clicked(self.customer_table.currentRow(), 0)
+        self.history.refresh()
 
     def on_add_customer(self):
         dlg = CustomerDialog(self)
@@ -125,49 +133,7 @@ class CustomerTab(QWidget):
                 QMessageBox.warning(self, "新增失败", str(exc))
                 return
             show_created(self, "客户", customer_id, self.customer_table, self.customer_search,
-                         self.refresh_customer_list, detail=self.on_customer_cell_clicked)
-
-    def on_customer_cell_clicked(self, row, col):
-        if row < 0:
-            self.customer_stats_label.setText("请选择客户查看实际成交历史")
-            self.customer_history_table.setRowCount(0)
-            return
-        
-        cid = int(self.customer_table.item(row, 0).text())
-        customer_name = self.customer_table.item(row, 1).text()
-        
-        performance = get_customer_actual_performance(cid)
-        quotes = performance["history"]
-        from src.models.finance_queries import list_counterparty_balances
-        from src.ui.utils import party_summary
-        balance = list_counterparty_balances("customer", party_id=cid, include_settled=True)
-        self.customer_stats_label.setWordWrap(True)
-        self.customer_stats_label.setText(
-            f"客户: {customer_name} | 实际出库: {performance['total_quotes']}单 | "
-            f"净销售: {format_yuan(performance['total_amount_cents'])} | "
-            f"实际毛利: {format_yuan(performance['total_profit_cents'])} | "
-            "\n" + party_summary(balance[0] if balance else None)
-            + (" | 账本启用前历史不完整，未计入实际口径" if not performance["history_complete"] else "")
-        )
-        
-        with refreshing_table(self.customer_history_table, 0):
-            self.customer_history_table.setRowCount(len(quotes))
-            for i, q in enumerate(quotes):
-                purchase_price = q.get("actual_cost_cents", 0) or 0
-                quote_price = q.get("actual_sales_cents", 0) or 0
-                quantity = q.get("actual_quantity", 0) or 0
-                profit = q.get("actual_profit_cents", 0) or 0
-                self.customer_history_table.setItem(i, 0, QTableWidgetItem(q.get("business_date", "")))
-                self.customer_history_table.item(i,0).setData(Qt.ItemDataRole.UserRole, quotes[i]["id"])
-                self.customer_history_table.setItem(i, 1, QTableWidgetItem(q.get("series", "")))
-                self.customer_history_table.setItem(i, 2, QTableWidgetItem(q.get("cpu", "")))
-                self.customer_history_table.setItem(i, 3, QTableWidgetItem(str(quantity)))
-                self.customer_history_table.setItem(i, 4, QTableWidgetItem(format_yuan(purchase_price)))
-                self.customer_history_table.setItem(i, 5, QTableWidgetItem(format_yuan(quote_price)))
-                self.customer_history_table.setItem(i, 6, QTableWidgetItem(format_yuan(profit)))
-                self.customer_history_table.setItem(i, 7, QTableWidgetItem(q.get("remark", "")))
-            if not hasattr(self.customer_history_table, "browse"):
-                self.customer_history_table.resizeColumnsToContents()
+                         self.refresh_customer_list)
 
     def on_edit_customer_from_table(self):
         row = self.customer_table.currentRow()

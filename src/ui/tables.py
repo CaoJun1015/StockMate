@@ -2,7 +2,7 @@
 import json
 import re
 from decimal import Decimal
-from PyQt6.QtCore import QDate, QSettings, QSignalBlocker, Qt
+from PyQt6.QtCore import QDate, QItemSelectionModel, QSettings, QSignalBlocker, Qt, QTimer
 from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QHeaderView, QInputDialog,
                              QMenu, QMessageBox, QPushButton, QTableWidgetItem)
 from src.utils.matching import rank
@@ -45,14 +45,52 @@ def key_at(table, row=None):
         return cell.text() if val is None else val
 
 
-def show_created(tab, label, number, table, search, refresh, *, detail=None, keep_selection=False):
+def bind_current_row(table, changed=None):
+    """Follow the active row for clicks, headers, keyboard and programmatic navigation.
+
+    Bulk refills block table signals and must explicitly rebind after restoring the ID.
+    """
+    table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+
+    # Qt can finish highlighting the clicked row *after* a currentCellChanged
+    # handler vetoes the switch (e.g. an unsaved quote). Reconcile the highlight
+    # with the final current index once the input event has finished.
+    align = QTimer(table)
+    align.setSingleShot(True)
+
+    def align_selection():
+        index = table.currentIndex()
+        model = table.selectionModel()
+        if index.isValid() and not model.isSelected(index):
+            flags = QItemSelectionModel.SelectionFlag
+            model.select(index, flags.ClearAndSelect | flags.Rows)
+
+    align.timeout.connect(align_selection)
+
+    def moved(row, column, previous, previous_column):
+        if row != previous:
+            if changed is not None:
+                changed()
+            align.start(0)
+
+    def cleared():
+        # Qt can leave a current index after clearSelection / Ctrl-click.
+        if table.currentRow() >= 0 and not table.selectionModel().hasSelection():
+            table.setCurrentCell(-1, -1)
+
+    table.currentCellChanged.connect(moved)
+    table.itemSelectionChanged.connect(cleared)
+
+
+def show_created(tab, label, number, table, search, refresh, *, keep_selection=False):
     """Locate the committed ID after sorting. A retry may only reload the list."""
     tab._search_timer.stop()
     message = f"{label}资料已保存（#{number}）"
     tab.main.statusBar().showMessage(message, 5000)
 
     def locate():
-        refresh()
+        if refresh() is False:
+            raise LookupError("未能刷新已保存的档案")
         return next((i for i in range(table.rowCount())
                      if key_at(table, i) == str(number) and not table.isRowHidden(i)), None)
 
@@ -70,8 +108,6 @@ def show_created(tab, label, number, table, search, refresh, *, detail=None, kee
             note += "，保留当前报价输入"
         else:
             table.setCurrentCell(row, 1)
-            if detail:
-                detail(row, 1)
         table.scrollToItem(table.item(row, 1))
         tab.main.statusBar().showMessage(message + note, 5000)
 
@@ -369,6 +405,8 @@ class Browse:
         index = t.indexAt(point)
         if index.isValid():
             t.setCurrentCell(index.row(), index.column())
+            if t.currentRow() != index.row():
+                return  # A draft prevented this row change.
             menu.addAction("查看详情", self.open)
             menu.addAction("复制单元格", lambda: copy_selection(t))
             menu.addAction("复制整行", lambda: copy_selection(t, True))

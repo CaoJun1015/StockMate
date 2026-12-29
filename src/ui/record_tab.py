@@ -43,6 +43,7 @@ from src.ui.dialogs import ShipmentDialog, SNLifecycleDialog, QuoteEditDialog
 from src.ui.finance_dialogs import ReturnDialog
 from src.ui.payment_flow import run_payment
 from src.ui.utils import refreshing_table
+from src.ui.tables import bind_current_row
 from src.ui.background_tasks import start_background_task
 
 
@@ -180,7 +181,7 @@ class RecordTab(QWidget):
         )
         self.record_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.record_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.record_table.itemSelectionChanged.connect(self._update_action_states)
+        bind_current_row(self.record_table, self._update_action_states)
         self.record_table.horizontalHeader().setStretchLastSection(True)
         self.record_table.setColumnHidden(0, True)
         layout.addWidget(self.record_table)
@@ -212,6 +213,17 @@ class RecordTab(QWidget):
         status = self.status_filter.currentText()
         return (self.record_search.text().strip(), self.date_from.date().toString("yyyy-MM-dd"),
                 self.date_to.date().toString("yyyy-MM-dd"), None if status == "全部状态" else status)
+
+    def invalidate_refresh(self):
+        self._last_filter_key = None
+        self._total_count = self._page = 0
+        self._page_quotes = []
+        self.record_table.setRowCount(0)
+        self.page_label.clear()
+        self.stats_label.setText("报价记录读取失败，请点击刷新。")
+        self.previous_page_btn.setEnabled(False)
+        self.next_page_btn.setEnabled(False)
+        self._update_action_states()
 
     @refreshed
     def refresh_records(self, *, skip_if_unchanged=False, page=None):
