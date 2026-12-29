@@ -141,8 +141,8 @@ class Balances(Sample):
         dialog.date_from.setDate(QDate(2026,1,1))
         dialog.date_to.setDate(QDate(2026,12,31))
         dialog._query()
-        self.assertIn("净往来 ¥-1.00",dialog.summary_label.text())
-        self.assertIn("订单未结 ¥0.00",dialog.summary_label.text())
+        self.assertIn("净往来 ¥-1",dialog.summary_label.text())
+        self.assertIn("订单未结 ¥0",dialog.summary_label.text())
         self.assertEqual(dialog.statement_table.item(0,9).text(),"—")
         with patch("src.ui.dialogs.os.path.expanduser",return_value=str(self.root)):
             path = export_statement_to_excel(dialog._records,dialog._party,dialog._current,dialog._range)
@@ -367,9 +367,16 @@ class Interaction(Sample):
             panel.on_quote_and_copy()
             panel.on_quote_and_copy()
             self.assertEqual(clipboard.return_value.setText.call_count, 2)
-            self.assertIn("报价: ¥300.01", clipboard.return_value.setText.call_args.args[0])
+            self.assertIn("报价: ¥300", clipboard.return_value.setText.call_args.args[0].splitlines())
         self.assertEqual(len(self.state()["quotes"]),1)
         self.assertEqual(self.state()["quotes"][0]["quote_price_cents"],30001)
+
+    def test_copy_rounds_the_unit_and_extended_amount_independently(self):
+        panel = self.panel()
+        text = panel._format_quote_text({"series": "样机"}, Decimal("3699.50"), "", 2)
+        self.assertEqual(text.splitlines()[1], "报价: ¥3,700 × 2 台，合计 ¥7,399")
+        text = panel._format_quote_text({"series": "样机"}, Decimal("3699"), "", 2)
+        self.assertEqual(text.splitlines()[1], "报价: ¥3,699 × 2 = ¥7,398")
 
     def test_new_like_and_changed(self):
         panel = self.panel()

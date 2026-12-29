@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import QTableWidgetItem
 from src.models.connection import get_data_dir
 from src.models.schema import SCHEMA_VERSION
 from src.version import APP_VERSION
+from src.utils.money import format_yuan
 
 
 class NumericTableWidgetItem(QTableWidgetItem):
@@ -24,6 +25,21 @@ class NumericTableWidgetItem(QTableWidgetItem):
         if isinstance(other, NumericTableWidgetItem):
             return self.sort_value < other.sort_value
         return super().__lt__(other)
+
+
+class MoneyItem(NumericTableWidgetItem):
+    """The visible yuan value is lossy. Always order by the original cents."""
+
+    def __init__(self, cents, prefix=""):
+        super().__init__(prefix + format_yuan(cents), cents)
+        self.setToolTip(self.text())
+        self.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+
+def table_item(value):
+    if isinstance(value, QTableWidgetItem):
+        return value
+    return QTableWidgetItem("" if value is None else str(value))
 
 
 @contextmanager
@@ -129,12 +145,11 @@ def _global_excepthook(exc_type, exc_value, exc_tb):
 
 
 def party_summary(row, customer=True):
-    from src.utils.money import format_yuan
     if not row or not row["enabled"]:
         return "经营记账未启用，暂无完整往来"
     if row["status"] == "待核对":
         return "往来待核对，暂停展示"
     kind = "预收" if customer else "预付"
-    return (f"当前未结 {format_yuan(row['open_cents'], decimals=2)}　"
-            f"可用{kind} {format_yuan(row['advance_cents'], decimals=2)}　"
-            f"净往来 {format_yuan(row['balance_cents'], decimals=2)}（{row['status']}）")
+    return (f"当前未结 {format_yuan(row['open_cents'])}　"
+            f"可用{kind} {format_yuan(row['advance_cents'])}　"
+            f"净往来 {format_yuan(row['balance_cents'])}（{row['status']}）")

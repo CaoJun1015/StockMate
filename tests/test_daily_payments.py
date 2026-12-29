@@ -325,6 +325,9 @@ class DailyPayments(unittest.TestCase):
             self.assertEqual(book.worksheets[1].max_row, 1002)
             self.assertEqual(book.worksheets[1]["F1002"].value, 0.01)
             self.assertEqual(book.active["E5"].value, 10.01)
+            self.assertEqual(book.worksheets[1]["F1002"].number_format, "#,##0")
+            self.assertEqual(book.active["E5"].number_format, "#,##0")
+            self.assertEqual(book.active["B3"].number_format, "#,##0")
         finally:
             book.close()
         self.clean()

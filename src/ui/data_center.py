@@ -8,7 +8,7 @@ from PyQt6.QtCore import QFileSystemWatcher, Qt, QUrl
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (
     QAbstractItemView, QApplication, QDialog, QFileDialog, QHBoxLayout, QHeaderView,
-    QLabel, QMessageBox, QPushButton, QTabWidget, QTableWidget, QTableWidgetItem,
+    QLabel, QMessageBox, QPushButton, QTabWidget, QTableWidget,
     QVBoxLayout, QWidget,
 )
 
@@ -20,6 +20,7 @@ from src.services.data_safety import (
 from src.ui.background_tasks import has_background_tasks, start_background_task
 from src.ui.diagnostic_dialog import export_dialog
 from src.ui.tables import bind_current_row
+from src.ui.utils import table_item
 from src.ui.display_labels import event_label
 from src.version import APP_VERSION
 
@@ -64,8 +65,9 @@ def _fill(table, rows):
     for index, row in enumerate(rows):
         table.insertRow(index)
         for column, value in enumerate(row):
-            cell = QTableWidgetItem("未知" if value is None else str(value))
-            cell.setToolTip(cell.text())
+            cell = table_item("未知" if value is None else value)
+            if not cell.toolTip():
+                cell.setToolTip(cell.text())
             table.setItem(index, column, cell)
 
 

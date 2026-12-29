@@ -20,7 +20,8 @@ from src.ui.display_labels import event_label, format_source_label
 from src.ui.payment_flow import document_picker, money, show_receipt
 from src.ui.tables import Browse, dates, position, restore_position
 from src.utils.matching import rank
-from src.utils.money import cents_to_decimal
+from src.ui.utils import MoneyItem
+from src.utils.excel_export import excel_yuan, format_excel_amount
 
 
 COLUMNS = ("凭证号", "业务日期", "凭证录入时间", "类型", "往来主体", "发生额（元）",
@@ -43,23 +44,23 @@ def _related(row):
     return " · ".join(parts)
 
 
-def _amount(value, excel):
-    return "—" if value is None else (cents_to_decimal(value) if excel else money(value))
+def _amount(value, render):
+    return "—" if value is None else render(value)
 
 
-def _record(row, excel=False):
+def _record(row, render=money):
     return [row["id"], row["entry_date"], (row["recorded"] or "录入时间待核实") + (" · 补录" if row["late"] else ""),
-            event_label(row["event_type"]), "、".join(row["parties"]) or "—", _amount(row["amount"], excel),
-            _amount(row["refund"], excel) if row["kind"] in ("sales_return", "purchase_return") else "—",
+            event_label(row["event_type"]), "、".join(row["parties"]) or "—", _amount(row["amount"], render),
+            _amount(row["refund"], render) if row["kind"] in ("sales_return", "purchase_return") else "—",
             row["quantity"] if row["quantity"] is not None else "—",
             row["restocked"] if row["restocked"] is not None else "—",
             row["accounts"] or "—", _source(row), _related(row), row["reason"] or row["remark"] or ""]
 
 
-def _summary_rows(report, excel=False):
+def _summary_rows(report, render=MoneyItem):
     for kind, values in report.breakdown.items():
         yield [event_label(kind), values["count"],
-               *(_amount(values[name], excel) for name in ("positive", "reversed", "net", "refund")),
+               *(_amount(values[name], render) for name in ("positive", "reversed", "net", "refund")),
                values["restocked"]]
 
 
@@ -76,14 +77,14 @@ def export_day(report, path):
     summary.append([report.basis, report.period, report.zone, report.note, "关键词", report.keyword])
     summary.append(["筛选", event_label(report.kind) or "全部类型", report.party or "全部主体",
                     "凭证张数", len(report.records), "全库录入时间待核实", report.unknown_count])
-    summary.append([v for k, amount in report.totals.items() for v in (k + "（元）", cents_to_decimal(amount))])
+    summary.append([v for k, amount in report.totals.items() for v in (k + "（元）", excel_yuan(amount))])
     summary.append(SUMMARY)
-    for row in _summary_rows(report, True):
+    for row in _summary_rows(report, excel_yuan):
         summary.append(row)
     detail = book.create_sheet("全部匹配凭证")
     detail.append(COLUMNS)
     for row in report.records:
-        detail.append(_record(row, True))
+        detail.append(_record(row, excel_yuan))
     for sheet, header in ((summary, 4), (detail, 1)):
         sheet.freeze_panes = f"B{header + 1}"
         for index, column in enumerate(sheet.columns, 1):
@@ -94,8 +95,9 @@ def export_day(report, path):
                 if cell.row == header:
                     cell.fill = PatternFill("solid", fgColor="184F63")
                     cell.font = Font(color="FFFFFF", bold=True)
-                if cell.data_type == "n" and not isinstance(cell.value, int):
-                    cell.number_format = '#,##0.00'
+                if ((sheet is summary and cell.row == 3 and index % 2 == 0)
+                        or (cell.row > header and str(sheet.cell(header, index).value).endswith("（元）"))):
+                    format_excel_amount(cell)
     output = BytesIO()
     book.save(output)
     with Path(path).open("xb") as stream:
@@ -372,7 +374,7 @@ class DailyFlow(QDialog):
         count = len(self.report.records)
         self.page = max(0, min(page, (count - 1) // self.page_size))
         start = self.page * self.page_size
-        _fill(self.table, (_record(row) for row in self.report.records[start:start+self.page_size]))
+        _fill(self.table, (_record(row, MoneyItem) for row in self.report.records[start:start+self.page_size]))
         self.table.browse.prepare()
         for table, indices in ((self.table, (5, 6)), (self.summary, (2, 3, 4, 5))):
             for i in range(table.rowCount()):

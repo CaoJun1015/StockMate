@@ -1,7 +1,5 @@
 """Reusable preferences for browsing tables. No business data in settings."""
 import json
-import re
-from decimal import Decimal
 from PyQt6.QtCore import QDate, QItemSelectionModel, QSettings, QSignalBlocker, Qt, QTimer
 from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QHeaderView, QInputDialog,
                              QMenu, QMessageBox, QPushButton, QTableWidgetItem)
@@ -156,6 +154,11 @@ def copy_selection(table, row=False):
 
 
 class OriginalOrder(QTableWidgetItem):
+    def __init__(self, original):
+        super().__init__(original)
+        # Preserve the actual item, including its cent sort key, across a reset.
+        self.original = original
+
     def __lt__(self, other):
         role = Qt.ItemDataRole.UserRole + 90
         return self.data(role) < other.data(role)
@@ -276,14 +279,14 @@ class Browse:
             t = self.table
             with QSignalBlocker(t):
                 for i in range(t.rowCount()):
-                    cell = t.item(i,0)
+                    cell = t.takeItem(i, 0)
                     if cell:
-                        t.setItem(i,0,OriginalOrder(cell))
+                        t.setItem(i, 0, OriginalOrder(cell))
                 t.sortItems(0,Qt.SortOrder.AscendingOrder)
                 for i in range(t.rowCount()):
                     item = t.item(i,0)
                     if item:
-                        t.setItem(i,0,QTableWidgetItem(item))
+                        t.setItem(i, 0, item.original)
                 self.sort = None
                 self.prepare()
         self.apply(self.default)
@@ -322,16 +325,12 @@ class Browse:
                     "订单未结","报价批次进价","对外报价","已收款","余额","未结金额","可用预收","可用预付",
                     "净往来","销售额","商品成本","毛利润","费用","其他收入","净利润","资金变化","总额",
                     "单位成本","总成本","总金额","订单毛利"})
-                money = monetary and re.fullmatch(r"¥(-?[0-9]+(?:,[0-9]{3})*(?:\.[0-9]{1,2})?)", text)
-                if money:
-                    amount = Decimal(money[1].replace(",", ""))
-                    item.setText(f"¥{amount:,.2f}")
                 if monetary:
                     item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                if not isinstance(item, NumericTableWidgetItem) and (money or
-                        (title in ("编号","ID","数量","净数量","数量变化","凭证号","回库","凭证张数",
-                                   "报价数量","已退数量","净出库数量") and text.lstrip("-").isdigit())):
-                    new = NumericTableWidgetItem(item.text(), int(amount * 100) if money else int(text))
+                if (not isinstance(item, NumericTableWidgetItem)
+                        and title in ("编号","ID","数量","净数量","数量变化","凭证号","回库","凭证张数",
+                                      "报价数量","已退数量","净出库数量") and text.lstrip("-").isdigit()):
+                    new = NumericTableWidgetItem(text, int(text))
                     new.setData(Qt.ItemDataRole.UserRole, item.data(Qt.ItemDataRole.UserRole))
                     new.setTextAlignment(item.textAlignment())
                     new.setForeground(item.foreground())

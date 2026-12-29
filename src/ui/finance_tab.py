@@ -53,7 +53,7 @@ from src.ui.daily_flow import DailyFlow
 from src.ui.tables import bind_current_row, dates, restore_key, retire_row_buttons
 from src.ui.payment_flow import run_payment, show_receipt
 from src.ui.display_labels import EVENT_LABELS, format_source_label
-from src.ui.utils import NumericTableWidgetItem, refreshing_table
+from src.ui.utils import MoneyItem, NumericTableWidgetItem, refreshing_table, table_item
 from src.utils.excel_export import export_finance_to_excel
 from src.utils.money import format_yuan, yuan_to_cents
 
@@ -162,7 +162,7 @@ class FinanceTab(QWidget):
             box = QWidget()
             box_layout = QVBoxLayout(box)
             title_label = QLabel(title)
-            value = QLabel("¥0.00")
+            value = QLabel(format_yuan(0))
             value.setObjectName("summaryLabel")
             value.setStyleSheet("font-size: 20px; font-weight: 700;")
             box_layout.addWidget(title_label)
@@ -418,7 +418,7 @@ class FinanceTab(QWidget):
 
     def _show_dashboard(self, data):
         for key, label in self.dashboard_cards.items():
-            label.setText(format_yuan(data[f"{key}_cents"], decimals=2))
+            label.setText(format_yuan(data[f"{key}_cents"]))
         color = "#388E3C" if data["net_profit_cents"] >= 0 else "#D32F2F"
         self.dashboard_cards["net_profit"].setStyleSheet(
             f"font-size: 20px; font-weight: 700; color: {color};"
@@ -432,9 +432,7 @@ class FinanceTab(QWidget):
                 item.setData(Qt.ItemDataRole.UserRole, row["id"])
                 self.accounts_table.setItem(index, 0, item)
                 self.accounts_table.setItem(
-                    index, 1, NumericTableWidgetItem(
-                        format_yuan(row["balance_cents"], decimals=2), row["balance_cents"]
-                    )
+                    index, 1, MoneyItem(row["balance_cents"])
                 )
                 self.accounts_table.setItem(
                     index, 2, QTableWidgetItem("正常" if row["is_active"] else "已停用")
@@ -466,9 +464,7 @@ class FinanceTab(QWidget):
                     table.setItem(i, 0, name)
                     for col, field in enumerate(("open_cents", "advance_cents", "balance_cents"), 1):
                         value = row[field]
-                        item = NumericTableWidgetItem(format_yuan(value, decimals=2), value)
-                        item.setToolTip(item.text())
-                        item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                        item = MoneyItem(value)
                         if col == 3 and value:
                             item.setForeground(QColor("#B45309" if value > 0 else "#167047"))
                         table.setItem(i, col, item)
@@ -509,20 +505,13 @@ class FinanceTab(QWidget):
             for index, row in enumerate(rows):
                 gross = row["sales_cents"] - row["cogs_cents"]
                 net = gross - row["expense_cents"] + row["other_income_cents"]
-                values = (
-                    (row["label"] or str(row["group_key"]), None),
-                    (format_yuan(row["sales_cents"]), row["sales_cents"]),
-                    (format_yuan(row["cogs_cents"]), row["cogs_cents"]),
-                    (format_yuan(gross), gross),
-                    (format_yuan(row["expense_cents"]), row["expense_cents"]),
-                    (format_yuan(row["other_income_cents"]), row["other_income_cents"]),
-                    (format_yuan(net), net),
-                )
-                for column, (value, sort_value) in enumerate(values):
-                    item = QTableWidgetItem(value) if sort_value is None else NumericTableWidgetItem(value, sort_value)
-                    if column == 0:
-                        item.setData(Qt.ItemDataRole.UserRole, (self.profit_group.currentData(), row["group_key"]))
-                    self.profit_table.setItem(index, column, item)
+                name = QTableWidgetItem(row["label"] or str(row["group_key"]))
+                name.setData(Qt.ItemDataRole.UserRole, (self.profit_group.currentData(), row["group_key"]))
+                self.profit_table.setItem(index, 0, name)
+                amounts = (row["sales_cents"], row["cogs_cents"], gross, row["expense_cents"],
+                           row["other_income_cents"], net)
+                for column, cents in enumerate(amounts, 1):
+                    self.profit_table.setItem(index, column, MoneyItem(cents))
                 for key in totals:
                     totals[key] += row[key]
         gross = totals["sales_cents"] - totals["cogs_cents"]
@@ -549,23 +538,18 @@ class FinanceTab(QWidget):
                         str(row["id"]), row["entry_date"],
                         EVENT_LABELS.get(row["event_type"], row["event_type"]),
                         format_source_label(row["source_type"], row.get("source_id")),
-                        name, format_yuan(row["debit_total_cents"], decimals=2), _entry_status(row["status"]),
+                        name, MoneyItem(row["debit_total_cents"]), _entry_status(row["status"]),
                         row.get("reason") or row.get("remark") or "",
                     )
-                    amount_column = 5
-                    amount_value = row["debit_total_cents"]
                 else:
                     values = (
                         str(row["id"]), row["entry_date"],
                         EVENT_LABELS.get(row["event_type"], row["event_type"]),
-                        name, format_yuan(row["cash_change_cents"], decimals=2), _entry_status(row["status"]),
+                        name, MoneyItem(row["cash_change_cents"]), _entry_status(row["status"]),
                         row.get("remark") or "",
                     )
-                    amount_column = 4
-                    amount_value = row["cash_change_cents"]
                 for column, value in enumerate(values):
-                    item = NumericTableWidgetItem(value, amount_value) if column == amount_column else QTableWidgetItem(str(value))
-                    table.setItem(index, column, item)
+                    table.setItem(index, column, table_item(value))
 
     def _setup_finance(self):
         dialog = FinanceSetupDialog(self, db_path=self.db_path)
@@ -772,7 +756,7 @@ class FinanceTab(QWidget):
                 or ""
             )
             lines.append(
-                f"- {line['account_name']}　{direction} {format_yuan(amount, decimals=2)}　{relation}"
+                f"- {line['account_name']}　{direction} {format_yuan(amount)}　{relation}"
             )
         if detail.get("payment"):
             payment = detail["payment"]
@@ -781,7 +765,7 @@ class FinanceTab(QWidget):
                     "",
                     "收付款：",
                     f"- 流水 #{payment['id']}　"
-                    f"{format_yuan(payment['amount_cents'], decimals=2)}　"
+                    f"{format_yuan(payment['amount_cents'])}　"
                     f"{payment['pay_date']}　{payment.get('entry_kind') or ''}",
                 ]
             )
@@ -793,7 +777,7 @@ class FinanceTab(QWidget):
                 )
                 lines.append(
                     f"- FIFO 分配至 {target}："
-                    f"{format_yuan(allocation['amount_cents'], decimals=2)}"
+                    f"{format_yuan(allocation['amount_cents'])}"
                 )
         for snapshot in detail.get("shipment_snapshots", []):
             lines.extend(
@@ -801,19 +785,19 @@ class FinanceTab(QWidget):
                     "",
                     "出库成本快照：",
                     f"- 报价 #{snapshot['quote_id']}，数量 {snapshot['quantity']}，"
-                    f"销售 {format_yuan(snapshot['revenue_cents'], decimals=2)}，"
-                    f"成本 {format_yuan(snapshot['cost_cents'], decimals=2)}",
+                    f"销售 {format_yuan(snapshot['revenue_cents'])}，"
+                    f"成本 {format_yuan(snapshot['cost_cents'])}",
                 ]
             )
         for return_row in detail.get("sales_returns", []):
             lines.append(
                 f"- 销售退货 #{return_row['id']}：数量 {return_row['quantity']}，"
-                f"冲减收入 {format_yuan(return_row['revenue_cents'], decimals=2)}"
+                f"冲减收入 {format_yuan(return_row['revenue_cents'])}"
             )
         for return_row in detail.get("purchase_returns", []):
             lines.append(
                 f"- 采购退货 #{return_row['id']}：数量 {return_row['quantity']}，"
-                f"金额 {format_yuan(return_row['amount_cents'], decimals=2)}"
+                f"金额 {format_yuan(return_row['amount_cents'])}"
             )
         if detail.get("related_entries"):
             lines.extend(["", "冲销 / 更正关联："])

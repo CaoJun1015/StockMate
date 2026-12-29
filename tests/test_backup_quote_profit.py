@@ -140,8 +140,8 @@ class QuoteAndBackupTests(unittest.TestCase):
         with patch('src.ui.record_tab.quote_page', side_effect=page_query) as pages:
             tab.refresh_records()
             summary = tab.stats_label.text()
-            self.assertIn('1,500.00', summary)
-            self.assertIn('600.00', summary)
+            self.assertIn('¥1,500', summary)
+            self.assertIn('¥600', summary)
             self.assertIn('待核对 1 单', summary)
             self.assertEqual(tab.record_table.item(0,0).text(), str(historical))
             with patch('src.diagnostics.emit') as emit:

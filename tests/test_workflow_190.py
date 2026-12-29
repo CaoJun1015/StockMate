@@ -82,7 +82,7 @@ class Workflow(Sample):
         dialog = SearchWindow(window, self.db, detail_only=True)
         with patch.object(QApplication, "clipboard") as clipboard:
             dispatch(window, dialog, Hit("报价", number, ""), "复制报价")
-            self.assertIn("¥200.01", clipboard.return_value.setText.call_args.args[0])
+            self.assertIn("报价: ¥200", clipboard.return_value.setText.call_args.args[0].splitlines())
         self.assertEqual(len(self.state()["quotes"]), 1)
 
     def test_same_serial_different_models(self):

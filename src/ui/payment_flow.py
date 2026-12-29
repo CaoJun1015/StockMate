@@ -2,7 +2,8 @@
 from uuid import uuid4
 
 from src.ui.controls import DraftDialog
-from src.ui.inputs import parse_money_text
+from src.ui.inputs import MoneyEdit, parse_money_text
+from src.ui.utils import MoneyItem
 from PyQt6.QtCore import QDate, Qt
 from PyQt6.QtWidgets import (
     QComboBox, QDateEdit, QDialog, QFormLayout, QHBoxLayout, QHeaderView, QLineEdit,
@@ -23,7 +24,7 @@ from src.utils.money import cents_to_decimal, format_yuan, yuan_to_cents
 
 
 def money(value):
-    return format_yuan(value, decimals=2)
+    return format_yuan(value)
 
 
 def parse_amount(text):
@@ -106,8 +107,9 @@ class PaymentDialog(DraftDialog):
             layout.addWidget(_label(f"从报价 #{quote_id} 发起。按客户历史订单顺序分配，本单可能只收到部分款项或未分到款项。"))
         form = QFormLayout()
         layout.addLayout(form)
-        self.amount = QLineEdit()
-        self.amount.setPlaceholderText("例如 2500.09 或 2,500.09")
+        self.amount = MoneyEdit()
+        self.amount.clear()
+        self.amount.setPlaceholderText("例如 2500 或 2,500")
         self.account = QComboBox()
         for row in list_financial_accounts(db_path=service.db_path):
             self.account.addItem(row["name"], row["id"])
@@ -190,7 +192,7 @@ class PaymentDialog(DraftDialog):
                                    f"可用{'预收' if self.customer else '预付'} {money(preview.advance_cents)}　"
                                    f"净往来 {money(preview.balance_cents)}（{direction if preview.balance_cents else '净额为零'}）")
                 _fill(self.table, [(f"#{r.target_id}" + (" · 本单" if r.target_id == self.quote_id else ""),
-                                    money(r.before_cents), money(r.amount_cents), money(r.after_cents))
+                                    MoneyItem(r.before_cents), MoneyItem(r.amount_cents), MoneyItem(r.after_cents))
                                    for r in preview.rows])
                 for i in range(self.table.rowCount()):
                     for j in range(1, 4):

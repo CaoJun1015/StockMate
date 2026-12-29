@@ -11,7 +11,7 @@ from openpyxl import Workbook
 from openpyxl.comments import Comment
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from src.utils.quote_profit import quote_profit, summarize_quotes
-from src.utils.money import cents_to_decimal
+from src.utils.money import cents_to_decimal, whole_yuan, yuan_to_cents
 
 
 def excel_yuan(cents):
@@ -20,6 +20,24 @@ def excel_yuan(cents):
         return "待核对"
     value = cents_to_decimal(cents)
     return f"{value:.2f}" if abs(cents) >= 10**15 else float(value)
+
+
+def format_excel_amount(cell):
+    """Apply whole-yuan display only to amount columns, leaving raw values intact."""
+    value = cell.value
+    if isinstance(value, (int, float)):
+        # A negative fraction below half a yuan must not render as -0.
+        cell.number_format = "#,##0;#,##0;0" if -0.5 < value < 0 else "#,##0"
+    elif isinstance(value, str) and re.fullmatch(r"-?\d+\.\d{2}", value):
+        # The fourth section formats text. Preserve all digits in the formula bar.
+        rounded = whole_yuan(yuan_to_cents(value, strict=True))
+        cell.number_format = f'#,##0;-#,##0;0;"{rounded:,}"'
+
+
+def format_amount_columns(sheet, columns, start=2):
+    for row in sheet.iter_rows(min_row=start):
+        for column in columns:
+            format_excel_amount(row[column - 1])
 
 
 def _pending_receipt(status, net, received, sales):
@@ -36,7 +54,7 @@ def _pending_receipt(status, net, received, sales):
 def save_workbook_atomically(workbook, output_path):
     for sheet in workbook:
         sheet["A1"].comment = Comment(
-            "金额单位为元。分值超过 15 位时保留两位小数并存为文本，Excel 求和会忽略这些文本金额。", "StockMate")
+            "金额显示到整元，按原值合计。分值超过 15 位时原值存为文本，Excel 求和会忽略这些文本金额。", "StockMate")
     target = Path(output_path)
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(f".{target.stem}.{uuid4().hex}{target.suffix}")
@@ -98,7 +116,7 @@ def export_customer_statement(records, party, current, period, output_path=None)
             if isinstance(cell.value, str):
                 cell.data_type = "s"
         for cell in row[7:]:
-            cell.number_format = "#,##0.00"
+            format_excel_amount(cell)
     sheet.freeze_panes = "C5"
     return save_workbook_atomically(book, output_path)
 
@@ -223,10 +241,12 @@ def export_quotes_to_excel(quotes, output_path=None):
     ws.cell(summary_row + 2, 8, "待核对笔数")
     ws.cell(summary_row + 2, 10, totals["pending_count"])
 
+    amount_columns = (9, 11, 12, 13, 15, 16)
+    format_amount_columns(ws, amount_columns)
     # 列宽
     col_widths = [12, 12, 16, 14, 8, 8, 10, 10, 10, 8, 10, 10, 10, 10, 10, 10, 15, 20, 10, 12]
     for i, w in enumerate(col_widths, 1):
-        if i in (9, 11, 12, 13, 15, 16):
+        if i in amount_columns:
             w = 24
         ws.column_dimensions[chr(64 + i)].width = w
 
@@ -268,6 +288,10 @@ def export_finance_to_excel(
                 max(len(str(cell.value or "")) for cell in column) + 2,
                 36,
             )
+            if column[0].value.endswith("（元）") or (name == "利润明细" and column[0].column > 1):
+                for cell in column[1:]:
+                    format_excel_amount(cell)
+                width = max(width, 24)
             ws.column_dimensions[column[0].column_letter].width = width
         return ws
 

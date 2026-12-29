@@ -41,7 +41,7 @@ def after_ship(tab, number, message):
         if data["due"]:
             actions.append("登记收款")
         actions.append("客户对账单")
-    choice = saved_choice(tab, "出库完成", f"{message}\n报价 #{number}　待收 {format_yuan(data['due'],decimals=2)}", actions)
+    choice = saved_choice(tab, "出库完成", f"{message}\n报价 #{number}　待收 {format_yuan(data['due'])}", actions)
     if choice == "登记收款":
         run_payment(tab, tab.payment_service, tab.main.refresh_after_write,
                     customer=True,owner_id=data["customer_id"],quote_id=number)
@@ -61,7 +61,7 @@ def after_receipt(panel, saved):
     label = "现付" if paid else "赊购"
     choice = saved_choice(panel,"入库完成",f"机型 #{data['product_id']}　{data['model']['series']}\n"
                           f"批次 #{number}　已入库 {data['quantity']} 台 · {label}\n"
-                          f"本批次待付 {format_yuan(data['due'], decimals=2)}",actions)
+                          f"本批次待付 {format_yuan(data['due'])}",actions)
     if choice == "登记付款":
         panel.window().finance_tab._pay(owner)
     elif choice == "查看应付":

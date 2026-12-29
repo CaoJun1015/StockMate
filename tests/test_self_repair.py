@@ -237,7 +237,7 @@ class SelfRepairTests(fixtures._Base):
             conn.execute("UPDATE suppliers SET balance_cents=1 WHERE id=?", (self.supplier,))
         plan = self.service.audit()
         self.assertEqual(plan.repairable[0].after, {"balance_cents": -1})
-        self.assertIn("预付或待退 ¥0.01", plan.format_text())
+        self.assertIn("预付或待退 ¥0（1 分）", plan.format_text())
         self.service.apply(plan, reason="核实预付")
         self.assertTrue(self.service.audit().report.is_clean)
 

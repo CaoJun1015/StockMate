@@ -11,7 +11,7 @@ from src.models.queries import (
     get_customer_price_history_query,
     get_quote_assist_history,
 )
-from src.utils.money import cents_to_yuan
+from src.utils.money import cents_to_yuan, format_yuan
 
 
 def get_quote_history(series="", cpu="", ram="", storage="", gpu="", db_path=None):
@@ -42,6 +42,8 @@ def get_quote_history(series="", cpu="", ram="", storage="", gpu="", db_path=Non
         return None
     return {
         "total_quotes": stats["total"],
+        "min_price_cents": stats["min_price_cents"],
+        "max_price_cents": stats["max_price_cents"],
         "min_price": cents_to_yuan(stats["min_price_cents"]),
         "max_price": cents_to_yuan(stats["max_price_cents"]),
         "avg_price": cents_to_yuan(stats["avg_price_cents"]),
@@ -129,8 +131,8 @@ def suggest_price(series, cpu="", ram="", storage="", gpu="", purchase_price=0, 
         }
 
     # 有历史数据
-    hist_min = history["min_price"]
-    hist_max = history["max_price"]
+    hist_min = history["min_price_cents"]
+    hist_max = history["max_price_cents"]
     hist_avg = history["avg_price"]
 
     # 如果提供了进货价，计算利润率
@@ -154,7 +156,7 @@ def suggest_price(series, cpu="", ram="", storage="", gpu="", purchase_price=0, 
     confidence = "high" if history["total_quotes"] >= 5 else "medium"
 
     basis_parts = [f"基于 {history['total_quotes']} 条历史报价"]
-    basis_parts.append(f"历史区间 ¥{hist_min:.0f}-¥{hist_max:.0f}")
+    basis_parts.append(f"历史区间 {format_yuan(hist_min)} 至 {format_yuan(hist_max)}")
     if customer_hist:
         basis_parts.append(f"该客户历史 {len(customer_hist)} 次成交")
     basis = "，".join(basis_parts)

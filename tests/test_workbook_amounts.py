@@ -47,6 +47,9 @@ class WorkbookAmounts(_Base):
         self.assertEqual(sheet["C5"].value, "=1+1")
         self.assertEqual(list(sheet.values)[4][4:], (3, 1, 2, 3500.01, 7000.02, 7000.02, 0))
         self.assertEqual(list(sheet.values)[5][8:], (7000.02, 7000.02, 0))
+        for key in ("H5", "I5", "J5", "K5", "I6", "K6"):
+            self.assertEqual(sheet[key].number_format, "#,##0")
+        self.assertEqual(sheet["G5"].number_format, "General")
         for text in ("进价", "成本", "毛利", "备注", "供应商"):
             self.assertNotIn(text, str(list(sheet.values)))
 
@@ -84,6 +87,9 @@ class WorkbookAmounts(_Base):
         self.assertEqual([ws[f"P{i}"].value for i in range(2, 11)],
                          ["不适用"] * 3 + [600.02, 300.01, "已结清", "不适用", "不适用", "待核对"])
         self.assertEqual(ws["P6"].data_type, "n")
+        for key in ("I2", "K2", "L5", "M5", "O6", "P6", "L11"):
+            self.assertEqual(ws[key].number_format, "#,##0", key)
+        self.assertEqual(ws["P2"].number_format, "General")
 
     def test_large_sale_and_receivable_match_in_both_exports(self):
         quote = self.quote(9007199254740993)
@@ -92,6 +98,7 @@ class WorkbookAmounts(_Base):
         ws = self.export(rows)
         for key in ("K2", "L2", "P2", "L3"):
             self.assertEqual(ws[key].value, "90071992547409.93", key)
+        self.assertIn('"90,071,992,547,410"', ws["K2"].number_format)
         self.assertEqual(ws["M2"].value, "90071992547309.93")
         self.assertEqual(ws["M3"].value, ws["M2"].value)
         self.assertEqual(ws["I2"].value, 100)
@@ -103,7 +110,9 @@ class WorkbookAmounts(_Base):
         from src.ui.dialogs import export_statement_to_excel
         with patch("src.ui.dialogs.os.path.expanduser", return_value=str(self.root)):
             statement = self.book(export_statement_to_excel(rows, "客户 #1")).active
+        self.assertEqual(statement["E2"].number_format, "#,##0")
         for key in ("F2", "G2", "K2", "G3", "K3"):
+            self.assertEqual(statement[key].number_format, ws["K2"].number_format)
             self.assertEqual(statement[key].value, ws["K2"].value, key)
 
     def test_negative_estimate_and_total_keep_cents(self):
@@ -137,6 +146,8 @@ class WorkbookAmounts(_Base):
             self.assertEqual(book["资金账户"]["B2"].value, balance)
             self.assertEqual(book["经营总览"]["B3"].value, due)
             self.assertEqual(book["客户往来"]["C2"].value, due)
+            for name, key in (("经营总览", "B3"), ("资金账户", "B2"), ("客户往来", "C2"), ("利润明细", "D2")):
+                self.assertEqual(book[name][key].number_format, "#,##0")
             for sheet in ("账户流水", "审计摘要"):
                 self.assertEqual(sum(row[2] == "customer_receipt" for row in book[sheet].values), receipts)
 
@@ -171,7 +182,7 @@ class WorkbookAmounts(_Base):
         self.assertEqual(dlg.statement_table.rowCount(), 0)
         self.assertFalse(dlg.export_btn.isEnabled())
         self.assertFalse(dlg.customer_export_btn.isEnabled())
-        self.assertNotIn("300.01", dlg.summary_label.text())
+        self.assertNotIn("¥300", dlg.summary_label.text())
         select.setCurrentIndex(select.findData(self.customer))
         dlg._export_excel()
         save.assert_not_called()

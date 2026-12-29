@@ -3,7 +3,13 @@ import re
 from decimal import Decimal
 
 from PyQt6.QtCore import QEvent, QObject, Qt, QTimer
-from PyQt6.QtWidgets import QAbstractSpinBox, QComboBox, QLineEdit, QMessageBox, QPushButton
+from PyQt6.QtGui import QPalette
+from PyQt6.QtWidgets import (
+    QAbstractSpinBox, QComboBox, QLineEdit, QMessageBox, QPushButton,
+    QStyle, QStyleOptionFrame, QStylePainter,
+)
+
+from src.utils.money import format_yuan, yuan_to_cents
 
 
 def parse_money_text(text, *, allow_negative=False):
@@ -11,7 +17,7 @@ def parse_money_text(text, *, allow_negative=False):
     raw = text.strip()
     number = r"(?:[0-9]{1,9}|[0-9]{1,3}(?:,[0-9]{3}){1,2})(?:\.[0-9]{1,2})?"
     if not re.fullmatch(("-?" if allow_negative else "") + number, raw):
-        raise ValueError("金额整数最多 9 位，小数最多 2 位。可输入 2500.09 或 2,500.09，请核对分组和正负号。")
+        raise ValueError("金额整数最多 9 位，小数最多 2 位。可输入 2500 或 2,500，请核对分组和正负号。")
     return Decimal(raw.replace(",", ""))
 
 
@@ -20,13 +26,35 @@ class MoneyEdit(QLineEdit):
         super().__init__("0")
         self.allow_negative = allow_negative
         self.setPlaceholderText("金额（元）")
-        self.setToolTip("金额以元为单位，例如 2500.09 或 2,500.09")
+        self.setToolTip("金额以元为单位，例如 2500 或 2,500")
 
     def setValue(self, value):
         self.setText(str(value))
 
     def value(self):
         return parse_money_text(self.text(), allow_negative=self.allow_negative)
+
+    def amount_display_text(self):
+        # Never replace the actual editor text. It is also used in draft and retry checks.
+        raw = self.text()
+        if self.hasFocus() or "." not in raw:
+            return raw
+        try:
+            return format_yuan(yuan_to_cents(self.value(), strict=True))
+        except ValueError:
+            return raw
+
+    def paintEvent(self, event):
+        display = self.amount_display_text()
+        if display == self.text():
+            return super().paintEvent(event)
+        option = QStyleOptionFrame()
+        self.initStyleOption(option)
+        painter = QStylePainter(self)
+        painter.drawPrimitive(QStyle.PrimitiveElement.PE_PanelLineEdit, option)
+        rect = self.style().subElementRect(QStyle.SubElement.SE_LineEditContents, option, self)
+        painter.drawItemText(rect.adjusted(2, 0, -2, 0), self.alignment(), option.palette,
+                             self.isEnabled(), display, QPalette.ColorRole.Text)
 
     def check(self, *, positive=False):
         try:

@@ -257,8 +257,8 @@ class DataCenterTests(unittest.TestCase):
         supplier = SupplierService(self.db).create(name="样本上游")
         text = repair_preview(self.db, {supplier: -123456})
         self.assertIn("样本上游", text)
-        self.assertIn("预付或待退 ¥1,234.56", text)
-        self.assertIn("已结清 ¥0.00", repair_preview(self.db, {supplier: 0}))
+        self.assertIn("预付或待退 ¥1,235（123,456 分）", text)
+        self.assertIn("已结清 ¥0", repair_preview(self.db, {supplier: 0}))
         with closing(sqlite3.connect(self.old)) as conn:
             conn.execute("PRAGMA user_version=99")
         window = StartupRecoveryWindow(service.inspect_database_startup(self.old))

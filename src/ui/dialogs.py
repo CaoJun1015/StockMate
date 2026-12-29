@@ -30,7 +30,7 @@ from src.models.queries import (
 from src.services.party_service import CustomerService
 from src.models.finance_queries import list_financial_accounts
 from src.ui.display_labels import format_operation_object
-from src.utils.money import cents_to_decimal, cents_to_yuan, format_yuan
+from src.utils.money import cents_to_decimal, cents_to_yuan, format_yuan, yuan_to_cents
 from src.utils.quote_profit import quote_profit
 from src.utils.shipment_flow import parse_sn_input, validate_sn
 from src.models.queries import shipment_sn_index
@@ -40,7 +40,7 @@ from src.utils.shipment_flow import inspect_sns
 from src.models.inventory_repository import normalize_sn_list
 
 
-from src.ui.utils import _validate_date, NumericTableWidgetItem, refreshing_table
+from src.ui.utils import _validate_date, MoneyItem, refreshing_table, table_item
 # Compatibility import: keep a single inventory dialog implementation.
 from src.ui.finance_dialogs import BatchDialog
 
@@ -60,7 +60,7 @@ class ShipmentDialog(DraftDialog):
         layout = QFormLayout(self)
         layout.setContentsMargins(16, 16, 16, 16)
 
-        info_text = f"机型: {quote.get('series','')} {quote.get('cpu','')}\n客户: {quote.get('customer_name') or '未选择'} #{quote.get('customer_id') or '—'}\n单价: {format_yuan(quote.get('quote_price_cents', 0), decimals=2)}\n数量: {quote.get('quote_quantity',1)} 台"
+        info_text = f"机型: {quote.get('series','')} {quote.get('cpu','')}\n客户: {quote.get('customer_name') or '未选择'} #{quote.get('customer_id') or '—'}\n单价: {format_yuan(quote.get('quote_price_cents', 0))}\n数量: {quote.get('quote_quantity',1)} 台"
         self.info_label = QLabel(info_text)
         self.info_label.setTextFormat(Qt.TextFormat.PlainText)
         self.info_label.setObjectName("dialogInfoLabel")
@@ -77,9 +77,9 @@ class ShipmentDialog(DraftDialog):
         for row, batch in enumerate(self.batches):
             for col, value in enumerate((
                 f"#{batch['id']}", batch.get("date", ""),
-                format_yuan(batch["purchase_price_cents"]), batch.get("remaining", 0),
+                MoneyItem(batch["purchase_price_cents"]), batch.get("remaining", 0),
             )):
-                item = QTableWidgetItem(str(value))
+                item = table_item(value)
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
                 self.allocation_table.setItem(row, col, item)
             quantity_edit = QSpinBox()
@@ -408,7 +408,7 @@ class PaymentDialog(QDialog):
             layout.addRow(info_label)
 
         if preview_pending:
-            info_label = QLabel(f"当前待收金额: ¥{preview_pending:.0f}")
+            info_label = QLabel(f"当前待收金额: {format_yuan(yuan_to_cents(preview_pending))}")
             info_label.setObjectName("dangerSummaryLabel")
             layout.addRow(info_label)
 
@@ -689,23 +689,23 @@ class StatementDialog(QDialog):
             self.statement_table.setItem(i, 1, QTableWidgetItem(r.get("series", "")))
             self.statement_table.setItem(i, 2, QTableWidgetItem(r.get("cpu", "")))
             self.statement_table.setItem(i, 3, QTableWidgetItem(str(quantity)))
-            self.statement_table.setItem(i, 4, QTableWidgetItem(format_yuan(purchase_price)))
-            self.statement_table.setItem(i, 5, QTableWidgetItem(format_yuan(quote_price)))
+            self.statement_table.setItem(i, 4, MoneyItem(purchase_price))
+            self.statement_table.setItem(i, 5, MoneyItem(quote_price))
             profit_item = QTableWidgetItem(basis)
             if profit is not None:
-                profit_item = NumericTableWidgetItem(f"{basis} {format_yuan(profit, decimals=2)}", profit)
+                profit_item = MoneyItem(profit, f"{basis} ")
                 profit_item.setForeground(QColor("#388E3C") if profit >= 0 else QColor("#D32F2F"))
             self.statement_table.setItem(i, 6, profit_item)
             self.statement_table.setItem(i, 7, QTableWidgetItem(r.get("status", "")))
-            self.statement_table.setItem(i, 8, QTableWidgetItem(format_yuan(received)))
-            due = _statement_due(r, total_amount, received, format_yuan)
-            self.statement_table.setItem(i, 9, QTableWidgetItem(due))
+            self.statement_table.setItem(i, 8, MoneyItem(received))
+            due = _statement_due(r, total_amount, received, MoneyItem)
+            self.statement_table.setItem(i, 9, table_item(due))
             merged_remark = " | ".join(filter(None, [r.get("batch_remark", "") or "", r.get("remark", "") or ""]))
             self.statement_table.setItem(i, 10, QTableWidgetItem(merged_remark))
             self.statement_table.setItem(i, 11, QTableWidgetItem(str(r["returned_quantity"])))
             if net_quantity is not None:
                 self.statement_table.setItem(i, 12, QTableWidgetItem(str(net_quantity)))
-                self.statement_table.setItem(i, 13, QTableWidgetItem(format_yuan(cost) if cost is not None else "待核对"))
+                self.statement_table.setItem(i, 13, MoneyItem(cost) if cost is not None else QTableWidgetItem("待核对"))
                 total_sale += total_amount
                 total_received += received
             else:
@@ -717,8 +717,8 @@ class StatementDialog(QDialog):
         total_pending = total_sale - total_received
         self.summary_label.setText(
             f"{self._party}　{self._current}\n{self._range}\n"
-            f"订单净额 {format_yuan(total_sale, decimals=2)}　已分配 {format_yuan(total_received, decimals=2)}　"
-            f"订单未结 {format_yuan(total_pending, decimals=2)}"
+            f"订单净额 {format_yuan(total_sale)}　已分配 {format_yuan(total_received)}　"
+            f"订单未结 {format_yuan(total_pending)}"
         )
         self._queried = self._selection()
         self._update_action_states()
@@ -769,7 +769,7 @@ def _statement_due(record, total, received, money):
 def export_statement_to_excel(records, customer_name, current="", period=""):
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
-    from src.utils.excel_export import excel_yuan, save_workbook_atomically
+    from src.utils.excel_export import excel_yuan, format_amount_columns, save_workbook_atomically
 
     desktop = os.path.join(os.path.expanduser("~"), "Desktop")
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -853,6 +853,7 @@ def export_statement_to_excel(records, customer_name, current="", period=""):
     for i, w in enumerate(col_widths, 1):
         ws.column_dimensions[chr(64 + i)].width = w
 
+    format_amount_columns(ws, (5, 6, 7, 8, 10, 11, 15))
     for n, text in enumerate((customer_name, period, current), summary_row + 2):
         ws.merge_cells(start_row=n, start_column=1, end_row=n, end_column=len(headers))
         ws.cell(n, 1, text)

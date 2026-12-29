@@ -25,7 +25,7 @@ from src.ui.diagnostic_dialog import error_dialog, export_dialog
 from src.ui.data_center import DataCenter, RestoreComparison
 from src.ui.repair_center import RepairCenter
 from src.ui.display_labels import event_label, format_source_label
-from src.utils.money import format_yuan
+from src.utils.money import format_yuan_detail
 from src.version import APP_DISPLAY_NAME
 
 
@@ -34,7 +34,7 @@ def repair_preview(path, balances):
     lines = []
     for number, cents in balances.items():
         label = "应付" if cents > 0 else "预付或待退" if cents < 0 else "已结清"
-        lines.append(f"{names.get(number, '供应商')}（#{number}）   缺失 → {label} {format_yuan(abs(cents), decimals=2)}")
+        lines.append(f"{names.get(number, '供应商')}（#{number}）   缺失 → {label} {format_yuan_detail(abs(cents))}")
     return "\n".join(lines)
 
 
@@ -109,7 +109,7 @@ def _confirm_receipt(parent, item):
     box.setWindowTitle("确认重算已收金额")
     box.setTextFormat(Qt.TextFormat.PlainText)
     box.setText(f"{item.summary()}\n显示已收将{'增加' if delta > 0 else '减少'} "
-                f"{format_yuan(abs(delta), decimals=2)}。\n\n核对依据：{item.evidence}。\n\n"
+                f"{format_yuan_detail(abs(delta))}。\n\n核对依据：{item.evidence}。\n\n"
                 "请与收款原单核对。确认后将先验证安全备份，只重算这笔报价的已收与结清状态，"
                 "不会收款或退款。全部复核通过才保存，随后需重新启动。")
     confirm = box.addButton("备份并重算", QMessageBox.ButtonRole.AcceptRole)

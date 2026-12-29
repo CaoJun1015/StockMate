@@ -36,7 +36,7 @@ def action_list(kind, data):
 
 def summary(kind, d):
     def money(cents):
-        return format_yuan(cents, decimals=2)
+        return format_yuan(cents)
     if kind in ("客户","供应商"):
         return (f"{d['name']}　电话 {d['phone'] or '—'}　微信 {d['wechat'] or '—'}　QQ {d['qq'] or '—'}\n"
                 + party_summary(d["balance"], kind == "客户") + "\n" + (d["note"] or ""))

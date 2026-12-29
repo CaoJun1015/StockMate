@@ -23,7 +23,20 @@ def cents_to_yuan(value: int | None) -> float:
     return float(cents_to_decimal(value))
 
 
-def format_yuan(value: int | None, *, decimals: int | None = None) -> str:
-    if decimals is None:
-        decimals = 2 if (value or 0) % 100 else 0
-    return f"¥{cents_to_decimal(value):,.{decimals}f}"
+def whole_yuan(value: int | None) -> int:
+    """Round integer cents only for display. Ties go away from zero."""
+    cents = value or 0
+    whole, remainder = divmod(abs(cents), 100)
+    rounded = whole + (remainder >= 50)
+    return -rounded if cents < 0 else rounded
+
+
+def format_yuan(value: int | None) -> str:
+    return f"¥{whole_yuan(value):,}"
+
+
+def format_yuan_detail(value: int) -> str:
+    """Keep evidence of sub-yuan discrepancies in reconciliation and repair."""
+    if value % 100:
+        return f"{format_yuan(value)}（{value:,} 分）"
+    return format_yuan(value)

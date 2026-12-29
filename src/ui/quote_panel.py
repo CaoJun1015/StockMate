@@ -32,7 +32,7 @@ from src.services.order_service import OrderService
 from src.services.return_service import ReturnService
 from src.ui.finance_dialogs import BatchDialog, ReturnDialog
 from src.ui.inputs import MoneyEdit, TaxRateCombo, guard_inputs, selected_customer, fill_customers, parse_tax_rate
-from src.ui.utils import NumericTableWidgetItem, refreshing_table
+from src.ui.utils import MoneyItem, NumericTableWidgetItem, refreshing_table, table_item
 from src.ui.tables import bind_current_row, key_at, restore_key
 
 
@@ -108,9 +108,16 @@ class QuotePanel(QWidget):
         layout.addLayout(btn_row1)
 
         # 报价操作区
-        layout.addSpacing(10)
         group = QGroupBox("报价操作")
+        # Leave room for the saved-quote actions even at the minimum window height.
+        group.setStyleSheet("""
+            QGroupBox { padding: 8px 4px 2px; }
+            QLineEdit, QSpinBox, QComboBox { padding: 2px 6px; }
+            QPushButton { padding: 3px 8px; }
+        """)
         glayout = QGridLayout(group)
+        glayout.setVerticalSpacing(4)
+        glayout.setContentsMargins(8, 6, 8, 6)
 
         self.quote_price_spin = MoneyEdit()
         self._saved_quote = None
@@ -282,10 +289,7 @@ class QuotePanel(QWidget):
         with refreshing_table(self.batch_table, key_column=0):
             self.batch_table.setRowCount(len(batches))
             for i, b in enumerate(batches):
-                price_item = NumericTableWidgetItem(
-                    format_yuan(b["purchase_price_cents"]),
-                    b["purchase_price_cents"],
-                )
+                price_item = MoneyItem(b["purchase_price_cents"])
                 price_item.setData(Qt.ItemDataRole.UserRole, b["id"])
                 self.batch_table.setItem(i, 0, price_item)
                 self.batch_table.setItem(i, 1, NumericTableWidgetItem(b['quantity'], b['quantity']))
@@ -344,7 +348,7 @@ class QuotePanel(QWidget):
         QMessageBox.information(self, f"报价 #{number}",
             f"{row['series']}　{row['customer_name'] or '未指定客户'}\n"
             f"{row['quote_date']}　{row['status']}\n"
-            f"{format_yuan(row['quote_price_cents'], decimals=2)} × {row['quote_quantity']} 台")
+            f"{format_yuan(row['quote_price_cents'])} × {row['quote_quantity']} 台")
 
     def _new_quote(self):
         if self._unknown_quote and QMessageBox.question(
@@ -532,13 +536,13 @@ class QuotePanel(QWidget):
         for r, movement in enumerate(movements):
             values = (
                 movement["movement_date"], labels.get(movement["movement_type"], movement["movement_type"]),
-                movement["quantity_delta"], format_yuan(movement["unit_cost_cents"]),
-                format_yuan(movement["total_cost_cents"]),
+                movement["quantity_delta"], MoneyItem(movement["unit_cost_cents"]),
+                MoneyItem(movement["total_cost_cents"]),
                 f"{movement['source_type']}#{movement.get('source_id') or ''}",
                 movement.get("sn_list", ""),
             )
             for col, value in enumerate(values):
-                table.setItem(r, col, QTableWidgetItem(str(value)))
+                table.setItem(r, col, table_item(value))
         table.horizontalHeader().setStretchLastSection(True)
         from src.ui.tables import Browse
         Browse(table, "movements")
@@ -663,11 +667,12 @@ class QuotePanel(QWidget):
         if product.get("note"): parts.append(product["note"])
 
         spec = " ".join(parts)
+        cents = yuan_to_cents(quote_price, strict=True)
+        price_text = f"报价: {format_yuan(cents)}"
         if quote_quantity > 1:
-            total = quote_price * quote_quantity
-            price_text = f"报价: ¥{quote_price:,.2f} × {quote_quantity} = ¥{total:,.2f}"
-        else:
-            price_text = f"报价: ¥{quote_price:,.2f}"
+            # An approximate unit price need not multiply to the displayed total.
+            joiner = " 台，合计 " if cents % 100 else " = "
+            price_text += f" × {quote_quantity}{joiner}{format_yuan(cents * quote_quantity)}"
         text = f"{spec}\n{price_text}"
         if customer_name:
             text = f"{customer_name}\n{text}"

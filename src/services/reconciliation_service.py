@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from src.models.queries import collect_reconciliation_snapshots
-from src.utils.money import format_yuan
+from src.utils.money import format_yuan_detail
 
 
 @dataclass(frozen=True)
@@ -119,8 +119,8 @@ class ReconciliationService:
         for row in snapshot["quote_allocations"]:
             received, allocated = row["received_amount_cents"], row["allocated_cents"]
             amounts_valid = type(received) is int and type(allocated) is int
-            detail = (f"显示已收 {format_yuan(received, decimals=2)}，分配记录合计 "
-                      f"{format_yuan(allocated, decimals=2)}，相差 {format_yuan(abs(received-allocated), decimals=2)}"
+            detail = (f"显示已收 {format_yuan_detail(received)}，分配记录合计 "
+                      f"{format_yuan_detail(allocated)}，相差 {format_yuan_detail(abs(received-allocated))}"
                       if amounts_valid else "已收或分配金额格式异常")
             issues.append(
                 ReconciliationIssue(

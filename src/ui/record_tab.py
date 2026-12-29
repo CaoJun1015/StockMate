@@ -42,7 +42,7 @@ from src.utils.quote_profit import quote_profit
 from src.ui.dialogs import ShipmentDialog, SNLifecycleDialog, QuoteEditDialog
 from src.ui.finance_dialogs import ReturnDialog
 from src.ui.payment_flow import run_payment
-from src.ui.utils import refreshing_table
+from src.ui.utils import MoneyItem, refreshing_table, table_item
 from src.ui.tables import bind_current_row
 from src.ui.background_tasks import start_background_task
 
@@ -282,18 +282,13 @@ class RecordTab(QWidget):
                 self.record_table.setItem(i, 6, QTableWidgetItem(q.get("storage", "")))
                 self.record_table.setItem(i, 7, QTableWidgetItem(q.get("gpu", "")))
                 self.record_table.setItem(i, 8, QTableWidgetItem(q.get("supplier_name", "") or ""))
+                purchase = q.get("purchase_price_cents")
                 self.record_table.setItem(
-                    i,
-                    9,
-                    QTableWidgetItem(
-                        format_yuan(q["purchase_price_cents"])
-                        if type(q.get("purchase_price_cents")) is int
-                        else "待核对"
-                    ),
+                    i, 9, MoneyItem(purchase) if type(purchase) is int else QTableWidgetItem("待核对")
                 )
                 self.record_table.setItem(i, 10, QTableWidgetItem(str(quote_quantity)))
                 self.record_table.setItem(
-                    i, 11, QTableWidgetItem(format_yuan(quote_price) if type(quote_price) is int else "待核对")
+                    i, 11, MoneyItem(quote_price) if type(quote_price) is int else QTableWidgetItem("待核对")
                 )
 
                 status_item = QTableWidgetItem(status)
@@ -302,8 +297,7 @@ class RecordTab(QWidget):
                 status_item.setBackground(QColor(color))
                 self.record_table.setItem(i, 12, status_item)
 
-                received_text = format_yuan(received, decimals=2)
-                received_item = QTableWidgetItem(received_text)
+                received_item = MoneyItem(received)
                 if received >= total_amount and total_amount > 0:
                     received_item.setForeground(QColor("#388E3C"))
                 self.record_table.setItem(i, 13, received_item)
@@ -318,9 +312,8 @@ class RecordTab(QWidget):
 
                 basis, profit = quote_profit(q)
                 text = {"待核对": "实际毛利待核对", "不适用": "—"}.get(basis)
-                if profit is not None:
-                    text = f"{basis}毛利 {format_yuan(profit, decimals=2)}"
-                self.record_table.setItem(i, 17, QTableWidgetItem(text))
+                item = MoneyItem(profit, f"{basis}毛利 ") if profit is not None else QTableWidgetItem(text)
+                self.record_table.setItem(i, 17, item)
 
                 # 收款提醒：已出库超过7天未收满的订单，整行红色高亮
                 if status == "已出库" and received < total_amount and total_amount > 0:
@@ -345,9 +338,9 @@ class RecordTab(QWidget):
 
     def _show_summary(self, totals):
         self.stats_label.setText(
-            f"共 {self._total_count} 条  |  净销售额 {format_yuan(totals['sales'], decimals=2)}  |  "
-            f"净成本 {format_yuan(totals['cost'], decimals=2)}  |  实际毛利 {format_yuan(totals['actual'], decimals=2)}"
-            f"（{totals['actual_count']} 单）  |  预计毛利 {format_yuan(totals['estimated'], decimals=2)}"
+            f"共 {self._total_count} 条  |  净销售额 {format_yuan(totals['sales'])}  |  "
+            f"净成本 {format_yuan(totals['cost'])}  |  实际毛利 {format_yuan(totals['actual'])}"
+            f"（{totals['actual_count']} 单）  |  预计毛利 {format_yuan(totals['estimated'])}"
             f"（{totals['estimated_count']} 单）  |  待核对 {totals['pending_count']} 单"
         )
 
@@ -683,11 +676,11 @@ class RecordTab(QWidget):
         for r, allocation in enumerate(allocations):
             values = (
                 allocation["batch_id"], allocation["quantity"],
-                format_yuan(allocation["unit_cost_cents"]),
-                format_yuan(allocation["cost_cents"]), allocation.get("sn_list", ""),
+                MoneyItem(allocation["unit_cost_cents"]),
+                MoneyItem(allocation["cost_cents"]), allocation.get("sn_list", ""),
             )
             for col, value in enumerate(values):
-                table.setItem(r, col, QTableWidgetItem(str(value)))
+                table.setItem(r, col, table_item(value))
         table.horizontalHeader().setStretchLastSection(True)
         from src.ui.tables import Browse
         Browse(table, "shipments")

@@ -1,11 +1,10 @@
 """Keep a master row and its history bound to a single party, including after sorting."""
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QTableWidgetItem
 
 from src import diagnostics
 from src.models.queries import party_history_snapshot
 from src.ui.tables import bind_current_row, key_at
-from src.ui.utils import party_summary, refreshing_table
+from src.ui.utils import MoneyItem, party_summary, refreshing_table, table_item
 from src.utils.money import format_yuan
 
 
@@ -52,14 +51,14 @@ class PartyHistory:
                 for i, row in enumerate(rows):
                     if customer:
                         values = (row["business_date"], row["series"], row["cpu"], row["actual_quantity"],
-                                  format_yuan(row["actual_cost_cents"]), format_yuan(row["actual_sales_cents"]),
-                                  format_yuan(row["actual_profit_cents"]), row["remark"])
+                                  MoneyItem(row["actual_cost_cents"]), MoneyItem(row["actual_sales_cents"]),
+                                  MoneyItem(row["actual_profit_cents"]), row["remark"])
                     else:
                         price = row["purchase_price_cents"]
                         values = (row["date"], row["series"], row["cpu"], row["quantity"],
-                                  format_yuan(price), format_yuan(price * row["quantity"]), row["remark"])
+                                  MoneyItem(price), MoneyItem(price * row["quantity"]), row["remark"])
                     for column, value in enumerate(values):
-                        cell = QTableWidgetItem("" if value is None else str(value))
+                        cell = table_item(value)
                         if column == 0:
                             cell.setData(Qt.ItemDataRole.UserRole, row["id"])
                         self.history.setItem(i, column, cell)

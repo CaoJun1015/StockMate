@@ -91,8 +91,8 @@ class LinkedViews(_Base):
 
     def party_tables(self):
         for index, kind, ids, amounts in (
-            (1, "customer", self.quotes, ["1,000.00", "500.00"]),
-            (2, "supplier", self.batches, ["1,600.00", "700.00"]),
+            (1, "customer", self.quotes, ["¥1,000", "¥500"]),
+            (2, "supplier", self.batches, ["¥1,600", "¥700"]),
         ):
             self.w.tabs.setCurrentIndex(index)
             tab = getattr(self.w, kind + "_tab")
@@ -159,7 +159,7 @@ class LinkedViews(_Base):
         self.assertEqual(f.accounts_table.item(0, 1).sort_value, funds)
         self.assertEqual(f.receivable_table.item(self.row(f.receivable_table, 1), 3).sort_value, ar)
         self.assertEqual(f.payable_table.item(self.row(f.payable_table, 1), 3).sort_value, ap)
-        self.assertEqual(f.dashboard_cards["funds"].text(), format_yuan(funds, decimals=2))
+        self.assertEqual(f.dashboard_cards["funds"].text(), format_yuan(funds))
         self.assertTrue(all(b.isEnabled() for b in f._requires_data))
 
     def unavailable(self, f):
@@ -231,6 +231,30 @@ class LinkedViews(_Base):
         self.assertEqual(self._count("payments"), 1)
         self.assertTrue(ReconciliationService(self.db).run().is_clean)
 
+
+    def test_batch_prices_sort_on_cents_even_after_layout_reset_and_refresh(self):
+        batch_ids = []
+        for cost in (370049, 369950):
+            batch_ids.append(self.stock.receive_batch(product_id=self.product, quantity=1,
+                purchase_price_cents=cost, supplier_id=self.supplier, date=self.day))
+        before = export_backup_data(self.db)
+        self.click(self.w.product_tab.product_table, self.product)
+        panel = self.w.quote_panel
+        table = panel.batch_table
+        self.click(table, batch_ids[0])
+        for _ in range(2):
+            table.browse.clicked(0)
+            panel.refresh_batch_btn.click()
+            self.assertEqual([table.item(i, 0).text() for i in range(3)], ["¥800", "¥3,700", "¥3,700"])
+            self.assertEqual([table.item(i, 0).sort_value for i in range(3)], [80000, 369950, 370049])
+            self.assertEqual([key_at(table, i) for i in range(3)], [self.batches[0], *reversed(batch_ids)])
+            self.assertEqual(key_at(table), batch_ids[0])
+            table.browse.reset()
+            table.browse.clicked(0)
+            self.assertEqual([table.item(i, 0).sort_value for i in range(3)], [80000, 369950, 370049])
+            table.browse.reset()
+            self.click(table, batch_ids[0])
+        self.assertEqual(before, export_backup_data(self.db))
 
     def test_product_switch_draft_and_batch_refresh(self):
         t, panel = self.w.product_tab, self.w.quote_panel
@@ -323,7 +347,7 @@ class LinkedViews(_Base):
         self.receive()
         s.render()
         self.assertEqual(s.current.number, self.customer)
-        self.assertIn("399.99", s.text.toPlainText())
+        self.assertIn("¥400", s.text.toPlainText())
         with patch("src.ui.search.read_detail", side_effect=OSError):
             self.arrow(s.results)
             self.assertFalse(s.actions)

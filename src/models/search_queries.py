@@ -126,7 +126,7 @@ def read_detail(db_path, kind, number):
                 WHERE b.supplier_id=? ORDER BY b.date DESC,b.id DESC""")
             for i, day, title, deleted in conn.execute(sql, (number,)):
                 links.append(Hit("报价" if customer else "批次", i, title,
-                                 "未结 " + format_yuan(due[i], decimals=2) if i in due else "",
+                                 "未结 " + format_yuan(due[i]) if i in due else "",
                                  bool(deleted), day=day or ""))
             links.sort(key=lambda h: not h.info)
             owner = "customer_id" if customer else "supplier_id"
@@ -135,7 +135,7 @@ def read_detail(db_path, kind, number):
                     (number,)):
                 links.append(Hit("收付款", i, ("收款" if customer else "付款") +
                                  (" · 冲销" if entry == "reversal" else ""),
-                                 format_yuan(amount, decimals=2), day=day or ""))
+                                 format_yuan(amount), day=day or ""))
         elif kind == "机型":
             for i, day, title, deleted in conn.execute("""SELECT b.id,b.date,s.name,b.deleted_at
                 FROM batches b LEFT JOIN suppliers s ON s.id=b.supplier_id WHERE product_id=?
@@ -181,7 +181,7 @@ def read_detail(db_path, kind, number):
             col = "batch_id" if batch else "quote_id"
             for i, day, amount in conn.execute(f"""SELECT p.id,p.pay_date,a.amount_cents FROM {allocation} a
                 JOIN payments p ON p.id=a.payment_id WHERE a.{col}=?""", (number,)):
-                links.append(Hit("收付款", i, "当前分配", format_yuan(amount, decimals=2), day=day))
+                links.append(Hit("收付款", i, "当前分配", format_yuan(amount), day=day))
         return data
 
 

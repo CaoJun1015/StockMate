@@ -20,7 +20,7 @@ from src.models.schema import SCHEMA_VERSION
 from src.services.data_safety import check_backup_file
 from src.services.exceptions import DataConflictError, ValidationError
 from src.services.reconciliation_service import ReconciliationIssue, ReconciliationReport, ReconciliationService
-from src.utils.money import format_yuan
+from src.utils.money import format_yuan_detail
 
 
 LABELS = {"quotes": "报价", "batches": "库存批次", "suppliers": "供应商", "customers": "客户"}
@@ -52,7 +52,7 @@ def _review_guidance(report):
 def display_values(entity, values):
     if entity == "quotes":
         received = values["received_amount_cents"]
-        amount = "缺失" if received is None else format_yuan(received, decimals=2)
+        amount = "缺失" if received is None else format_yuan_detail(received)
         return f"{values['status']} · 已收 {amount} · 结清 {values['paid'] or '未标记'}"
     if entity == "batches":
         return f"剩余 {values['remaining']} 台"
@@ -61,7 +61,7 @@ def display_values(entity, values):
         return "缺失"
     label = "初始余额" if entity == "customers" else (
         "应付" if cents > 0 else "预付或待退" if cents < 0 else "已结清")
-    return f"{label} {format_yuan(abs(cents), decimals=2)}"
+    return f"{label} {format_yuan_detail(abs(cents))}"
 
 
 @dataclass(frozen=True)
@@ -128,7 +128,7 @@ def _derive(conn, report):
             if data and data[0] != data[1]:
                 remaining, expected, count, cost = data
                 changes.append(CacheChange(kind, number, {"remaining": remaining}, {"remaining": expected},
-                    f"{count} 条库存流水逐笔对应入库、出库分配和退货，原单位成本 {format_yuan(cost, decimals=2)}，"
+                    f"{count} 条库存流水逐笔对应入库、出库分配和退货，原单位成本 {format_yuan_detail(cost)}，"
                     "与库存凭证核对"))
         elif kind == "quotes":
             row = quote_evidence(conn, number)
@@ -147,8 +147,8 @@ def _derive(conn, report):
             if before != after:
                 changes.append(CacheChange(kind, number, before, after,
                     f"出库快照 #{row['snapshot']}、凭证 #{row['ledger_entry_id']}，"
-                    f"出库 {row['quantity']} 台，已退 {row['returned']} 台，净应收 {format_yuan(net, decimals=2)}，"
-                    f"同客户分配 {format_yuan(amount, decimals=2)}",
+                    f"出库 {row['quantity']} 台，已退 {row['returned']} 台，净应收 {format_yuan_detail(net)}，"
+                    f"同客户分配 {format_yuan_detail(amount)}",
                     f"客户 #{row['customer_id']} {row['name']}"))
     return tuple(changes)
 
