@@ -50,7 +50,7 @@ from src.ui.finance_dialogs import (
     TransferDialog,
 )
 from src.ui.daily_flow import DailyFlow
-from src.ui.tables import bind_current_row, dates, restore_key
+from src.ui.tables import bind_current_row, dates, restore_key, retire_row_buttons
 from src.ui.payment_flow import run_payment, show_receipt
 from src.ui.display_labels import EVENT_LABELS, format_source_label
 from src.ui.utils import NumericTableWidgetItem, refreshing_table
@@ -365,6 +365,8 @@ class FinanceTab(QWidget):
                     keyword=self.audit_keyword.text().strip())
 
     def _clear_finance(self):
+        for table in (self.receivable_table, self.payable_table):
+            retire_row_buttons(table)
         for table in (self.accounts_table, self.daily_table, self.receivable_table,
                       self.payable_table, self.profit_table, self.audit_table):
             table.setRowCount(0)
@@ -455,6 +457,7 @@ class FinanceTab(QWidget):
             ("supplier", self.payable_table, self._pay, "付款"),
         ):
             rows = data[kind]
+            retire_row_buttons(table)
             with refreshing_table(table, key_column=0):
                 table.setRowCount(len(rows))
                 for i, row in enumerate(rows):

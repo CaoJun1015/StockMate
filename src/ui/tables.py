@@ -45,6 +45,13 @@ def key_at(table, row=None):
         return cell.text() if val is None else val
 
 
+def retire_row_buttons(table):
+    """Qt defers deletion of cell widgets. Remove old actions from use immediately."""
+    for button in table.viewport().findChildren(QPushButton):
+        button.setEnabled(False)
+        button.hide()
+
+
 def bind_current_row(table, changed=None):
     """Follow the active row for clicks, headers, keyboard and programmatic navigation.
 

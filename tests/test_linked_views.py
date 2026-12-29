@@ -6,7 +6,7 @@ from unittest.mock import patch
 from PyQt6.QtCore import QEvent, QPoint, QSettings, Qt
 from PyQt6.QtGui import QContextMenuEvent
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox
+from PyQt6.QtWidgets import QApplication, QMenu, QMessageBox, QPushButton
 
 from src.models import finance_queries
 from src.models.queries import export_backup_data
@@ -167,6 +167,10 @@ class LinkedViews(_Base):
         for table in (f.accounts_table, f.daily_table, f.receivable_table,
                       f.payable_table, f.profit_table, f.audit_table):
             self.assertEqual(table.rowCount(), 0)
+        for table in (f.receivable_table, f.payable_table):
+            for button in table.viewport().findChildren(QPushButton):
+                self.assertTrue(button.isHidden())
+                self.assertFalse(button.isEnabled())
         self.assertFalse(f.profit_summary.text())
         self.assertFalse(any(b.isEnabled() for b in f._requires_data))
         self.assertEqual({l.text() for l in f.dashboard_cards.values()}, {"—"})

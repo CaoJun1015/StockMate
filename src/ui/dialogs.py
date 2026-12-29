@@ -5,6 +5,7 @@ from datetime import datetime
 
 from src.ui.document_submission import guarded_action
 from src.ui.diagnostic_dialog import refreshed
+from src.ui.tables import retire_row_buttons
 from src.ui.controls import DraftDialog
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QFormLayout,
@@ -328,6 +329,7 @@ class SNLifecycleDialog(QDialog):
         show_detail(self, "报价", quote_id, self.db_path)
 
     def _query(self):
+        retire_row_buttons(self.event_table)
         self.event_table.setRowCount(0)
         self.status_label.clear()
         try:
@@ -335,6 +337,7 @@ class SNLifecycleDialog(QDialog):
         except Exception as exc:
             from src import diagnostics
             diagnostics.handled(exc, "REFRESH_FAILED")
+            retire_row_buttons(self.event_table)
             self.event_table.setRowCount(0)
             self.status_label.setText("SN 读取失败，请重新查询。")
 
